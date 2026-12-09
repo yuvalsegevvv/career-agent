@@ -50,7 +50,7 @@ A personal system that:
 - `prompts/` – LLM prompts + JSON schemas, mounted read-only in n8n as `/prompts`
 - `sql/` – idempotent schema/seed scripts for the `career` DB (run in order)
 - `workflows/` – exported n8n workflow JSON (source of truth is n8n; re-export after changes: `node tools/export-workflows.js`)
-- `blueprint/` – whole automation in one importable n8n JSON + generated overview (`node tools/export-workflows.js && node tools/build-blueprint.js`; refuses to write if a secret is found). Rebuild after workflow changes.
+- `blueprint/` – whole automation in one importable n8n JSON + generated overview (`node tools/export-workflows.js && node tools/build-blueprint.js`; refuses to write if a secret is found). Rebuild after workflow changes. Also `node tools/build-workflow-docs.js` → `docs/career-agent-workflows.pdf` (every workflow: canvas drawn from the JSON + step explanations from the canvas notes; PDF via headless Edge).
 - `README.md` – public setup guide (repo is meant for GitHub: others review / install it). Keep it in sync with features.
 - `setup.ps1` / `setup.sh` + `tools/setup/` – install/update: compose up --build, `sql/*.sql` in order (`apply-sql.sh` in
   postgres, `./sql` mounted at `/sql`), credential + workflow import via n8n CLI keeping ids, publish active ones

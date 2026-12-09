@@ -226,6 +226,7 @@ re-creates the credentials from `.env`. Change the interval / how many are kept 
 | `setup.ps1`, `setup.sh`, `tools/setup/` | Install / update (see above) |
 | `tools/export-workflows.js` | n8n → `workflows/*.json` |
 | `tools/build-blueprint.js` | All workflows → one file `blueprint/career-agent-n8n-blueprint.json` + overview `blueprint/README.md` |
+| `tools/build-workflow-docs.js` | Every workflow explained + its canvas drawn → one file `docs/career-agent-workflows.pdf` (and .html) |
 | `tools/backup/backup.sh` | Daily database backup (runs in the `backup` container) |
 | `tools/describe-workflows.js` | Adds the explanation notes shown on every workflow canvas |
 | `tools/check-code-nodes.js` | Syntax check of the Code nodes in a workflow JSON |
