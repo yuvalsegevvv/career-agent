@@ -1,0 +1,549 @@
+{
+  "id": "KhokuMQmanoUnq6n",
+  "name": "Catch-up check – runs a missed pipeline slot / Friday plan once (no AI itself)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "every10",
+      "name": "Every 10 min (:05, :15 …)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "5-55/10 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "started",
+      "name": "n8n started",
+      "type": "n8n-nodes-base.n8nTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "events": [
+          "init"
+        ]
+      }
+    },
+    {
+      "id": "manual",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "check",
+      "name": "Missed a run?",
+      "notesInFlow": true,
+      "notes": "SQL, no AI",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT pipeline_missed AND NOT pipeline_running AS run_pipeline,\n       NOT pipeline_missed AND NOT pipeline_running AND plan_due AS run_plan,\n       (SELECT coalesce(bool_or(missed), false) FROM reminder_missed) AS run_reminder,\n       (SELECT count(*) > 0 FROM notices_pending) AS run_notices,\n       last_pipeline_slot, last_scan, plan_slot\nFROM missed_runs;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "if-pipe",
+      "name": "Pipeline slot missed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        200
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "p",
+              "leftValue": "={{ $json.run_pipeline }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-pipe",
+      "name": "Run: Career pipeline (once)",
+      "notesInFlow": true,
+      "notes": "Scan + AI steps",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        780,
+        100
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "E01o2O7FK8tSzK3a"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "if-plan",
+      "name": "Weekly plan missed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        780,
+        300
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "w",
+              "leftValue": "={{ $('Missed a run?').first().json.run_plan }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-plan",
+      "name": "Run: weekly plan",
+      "notesInFlow": true,
+      "notes": "Its own gate decides",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1040,
+        260
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "orjGLRYOscOslVcL"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "nothing",
+      "name": "Nothing missed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        420
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "if-rem",
+      "name": "Reminder missed?",
+      "notesInFlow": true,
+      "notes": "Same day, 10:03–22:00",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        760
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "r",
+              "leftValue": "={{ $('Missed a run?').first().json.run_reminder }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-rem",
+      "name": "Run: Discord reminder",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        780,
+        760
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "DAeACvr3sb9G0cXI"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "notice-if",
+      "name": "Notice waiting?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        960
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "n",
+              "leftValue": "={{ $('Missed a run?').first().json.run_notices }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "notice-run",
+      "name": "Run: Discord notices",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        780,
+        960
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "tk1jeqSKecH3vQLh"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -145
+      ],
+      "parameters": {
+        "content": "### ① Start\n• **n8n started** (PC / Docker back)\n• **Every 10 min** (:05, :15 …)\n• **Run manually**",
+        "width": 240,
+        "height": 715,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        97
+      ],
+      "parameters": {
+        "content": "### ② What was missed?\nOne SQL query (views `missed_runs`, `reminder_missed`).",
+        "width": 240,
+        "height": 273,
+        "color": 2
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        480,
+        -3
+      ],
+      "parameters": {
+        "content": "### ③ Missed pipeline slot or Friday plan\nPipeline slot missed → run the pipeline once (it also makes a due plan). Else only the plan is due → run the weekly plan.",
+        "width": 700,
+        "height": 593,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        480,
+        657
+      ],
+      "parameters": {
+        "content": "### ④ Missed Discord reminder\nMon/Wed 10:00 reminder not sent → send it now (same day only, until 22:00).",
+        "width": 440,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        480,
+        857
+      ],
+      "parameters": {
+        "content": "### ⑤ Discord notices\nA task failed 3 times in a row, or a plan post failed → **Discord notices** sends it (view `notices_pending`).",
+        "width": 440,
+        "height": 273,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -298
+      ],
+      "parameters": {
+        "content": "## Catch-up check – runs what was missed while the PC was off\nRuns when n8n starts and every 10 minutes. **Database only – no Claude.** Successful checks are not saved, so Executions only shows real runs.\nSeveral missed slots in a row = **one** run (the scan covers everything since the last success).",
+        "width": 1100,
+        "height": 113,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Every 10 min (:05, :15 …)": {
+      "main": [
+        [
+          {
+            "node": "Missed a run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "n8n started": {
+      "main": [
+        [
+          {
+            "node": "Missed a run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Missed a run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Missed a run?": {
+      "main": [
+        [
+          {
+            "node": "Pipeline slot missed?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Reminder missed?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Notice waiting?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pipeline slot missed?": {
+      "main": [
+        [
+          {
+            "node": "Run: Career pipeline (once)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Weekly plan missed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly plan missed?": {
+      "main": [
+        [
+          {
+            "node": "Run: weekly plan",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing missed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder missed?": {
+      "main": [
+        [
+          {
+            "node": "Run: Discord reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Notice waiting?": {
+      "main": [
+        [
+          {
+            "node": "Run: Discord notices",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

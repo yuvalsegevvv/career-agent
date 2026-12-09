@@ -1,0 +1,4 @@
+# Keep LF line endings on every OS (shell scripts run inside Linux containers)
+* text=auto eol=lf
+*.pdf binary
+*.png binary

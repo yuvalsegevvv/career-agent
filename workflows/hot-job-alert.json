@@ -1,0 +1,623 @@
+{
+  "id": "P38U8VFvIXYBCpAd",
+  "name": "Hot job alert – Discord ping for a great resume match (no AI)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "called",
+      "name": "Called by pipeline",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "manual",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "get",
+      "name": "Hot jobs waiting",
+      "notesInFlow": true,
+      "notes": "View hot_jobs_pending",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT coalesce(json_agg(h), '[]')::text AS input, count(*)::int AS n FROM hot_jobs_pending h;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "any",
+      "name": "Any hot job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        200
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "any",
+              "leftValue": "={{ $json.n > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "none",
+      "name": "No hot job",
+      "notesInFlow": true,
+      "notes": "Lets the pipeline continue",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        520,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "tofile",
+      "name": "Input to file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        780,
+        120
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "input",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "hot.json",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "write",
+      "name": "Write to /files/.ai",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        120
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/hot-{{ $execution.id }}.json",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "send",
+      "name": "Send to Discord",
+      "notesInFlow": true,
+      "notes": "node /prompts/discord-hot-jobs.js",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        120
+      ],
+      "parameters": {
+        "command": "=mkdir -p /files/.ai && cd /files/.ai && F=hot-{{ $execution.id }}.json && node /prompts/discord-hot-jobs.js $F; rm -f $F; exit 0"
+      }
+    },
+    {
+      "id": "parse",
+      "name": "Parse result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        120
+      ],
+      "parameters": {
+        "jsCode": "const ex = $input.first().json;\nlet result;\ntry { result = JSON.parse(String(ex.stdout || '').trim().split('\\n').pop()); }\ncatch (e) { result = { sent: false, job_ids: [], error: 'no result from discord-hot-jobs.js: ' + String(ex.stderr || e.message).slice(0, 300) }; }\nconst ids = (result.job_ids || []).map(Number).filter(Number.isInteger);\nreturn [{ json: { ok: !result.error, result, ids: '{' + ids.join(',') + '}' } }];"
+      }
+    },
+    {
+      "id": "ok",
+      "name": "OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1820,
+        120
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "mark",
+      "name": "Mark as alerted",
+      "notesInFlow": true,
+      "notes": "Table hot_job_alerts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2080,
+        20
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "=INSERT INTO hot_job_alerts (job_id, score, sent)\nSELECT h.id, h.score, {{ $json.result.sent ? 'true' : 'false' }}\nFROM hot_jobs_pending h WHERE h.id = ANY('{{ $json.ids }}'::bigint[])\nON CONFLICT (job_id) DO NOTHING;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "logok",
+      "name": "Log: success",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2340,
+        20
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "value": {
+            "task": "hot_job_alert",
+            "status": "success",
+            "details": "={{ JSON.stringify($('Parse result').first().json.result) }}",
+            "items": "={{ $('Parse result').first().json.result.sent ? $('Parse result').first().json.result.job_ids.length : 0 }}"
+          },
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "logfail",
+      "name": "Log: failed (retried next run)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2080,
+        440
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "value": {
+            "task": "hot_job_alert",
+            "status": "failed",
+            "details": "={{ JSON.stringify($('Parse result').first().json.result) }}",
+            "error": "={{ $('Parse result').first().json.result.error }}"
+          },
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -3
+      ],
+      "parameters": {
+        "content": "### ① Start\n**Called by pipeline** (normal) or **Run manually**.",
+        "width": 240,
+        "height": 473,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        97
+      ],
+      "parameters": {
+        "content": "### ② Any hot job?\nOne SQL query on the view `hot_jobs_pending`. None → stops here (pipeline continues).",
+        "width": 440,
+        "height": 533,
+        "color": 2
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        740,
+        38
+      ],
+      "parameters": {
+        "content": "### ③ Send\n`/prompts/discord-hot-jobs.js` builds the message (match %, skills you have / miss, link to the post) and posts it.",
+        "width": 1220,
+        "height": 252,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        -83
+      ],
+      "parameters": {
+        "content": "### ④ Remember + log\nMarks the jobs in `hot_job_alerts` so they never alert twice. No Discord URL set → marked as not sent.",
+        "width": 440,
+        "height": 273,
+        "color": 4
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        316
+      ],
+      "parameters": {
+        "content": "### ⑤ Failed\nDiscord error → nothing marked; the next pipeline run tries again.",
+        "width": 240,
+        "height": 294,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -278
+      ],
+      "parameters": {
+        "content": "## Hot job alert – Discord ping for a great resume match (no AI)\nRuns inside the **Career pipeline**, right after the job-skills step. A job is **hot** when it is relevant for you (screening), matches **≥ 50 %** of its skills with your resume (required skills count double; strong 1.0, working 0.8, basic 0.4), lists at least 4 skills and was found in the last 14 days. Typical relevant jobs match ~20 %.\nOne message (@everyone) for all new hot jobs; each job is alerted **once** (table `hot_job_alerts`). Rules: view `hot_jobs_pending` (sql/010).",
+        "width": 1100,
+        "height": 155,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Hot jobs waiting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Hot jobs waiting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot jobs waiting": {
+      "main": [
+        [
+          {
+            "node": "Any hot job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any hot job?": {
+      "main": [
+        [
+          {
+            "node": "Input to file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No hot job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input to file": {
+      "main": [
+        [
+          {
+            "node": "Write to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "Send to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Discord": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OK?": {
+      "main": [
+        [
+          {
+            "node": "Mark as alerted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (retried next run)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as alerted": {
+      "main": [
+        [
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

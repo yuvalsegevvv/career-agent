@@ -1,0 +1,12 @@
+# n8n + Claude Code CLI, so the Execute Command node can run `claude -p` on the Pro subscription.
+# The base image is Docker Hardened Alpine (no apk), so the CLI is installed with npm.
+ARG N8N_VERSION=3.4.2
+FROM docker.n8n.io/n8nio/n8n:${N8N_VERSION}
+
+USER root
+ARG CLAUDE_CODE_VERSION=2.1.334
+RUN npm install -g --allow-scripts=@anthropic-ai/claude-code \
+      @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
+ && npm cache clean --force \
+ && mkdir -p /home/node/.claude && chown node:node /home/node/.claude
+USER node

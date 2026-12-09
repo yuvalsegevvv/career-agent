@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["results"],
+  "properties": {
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "role_type", "seniority", "min_years_required", "location_ok", "relevant", "reason"],
+        "properties": {
+          "id": { "type": "string" },
+          "role_type": { "type": "string", "enum": ["software_dev", "data_ml", "devops_infra", "qa_automation", "security_eng", "non_dev"] },
+          "seniority": { "type": "string", "enum": ["entry", "junior", "mid", "senior", "lead_or_manager", "student_intern", "unclear"] },
+          "min_years_required": { "type": ["number", "null"] },
+          "location_ok": { "type": "boolean" },
+          "relevant": { "type": "boolean" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["results"],
+  "properties": {
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "skills"],
+        "properties": {
+          "id": { "type": "string" },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "category", "importance", "ai_workflow_relevance"],
+              "properties": {
+                "name": { "type": "string" },
+                "category": { "type": "string", "enum": ["language", "framework", "cloud_devops", "database", "tool", "practice", "ai_workflow", "domain", "concept"] },
+                "importance": { "type": "string", "enum": ["required", "nice_to_have"] },
+                "ai_workflow_relevance": { "type": "integer", "minimum": 0, "maximum": 3 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

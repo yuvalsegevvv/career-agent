@@ -1,0 +1,618 @@
+{
+  "id": "E01o2O7FK8tSzK3a",
+  "name": "Career pipeline – Sun–Thu 10:30 & 16:00 (job scan → AI steps)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "slots",
+      "name": "Sun–Thu 10:30 & 16:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 10,16 * * 0-4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "manual",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "hook",
+      "name": "Webhook: AI steps only (website)",
+      "webhookId": "career-run-ai-chain",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/run/ai-chain",
+        "responseMode": "lastNode",
+        "responseData": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "log-started",
+      "name": "Log: started",
+      "notesInFlow": true,
+      "notes": "automation_runs: pipeline started",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO automation_runs (task, status, details)\nVALUES ('pipeline', 'started', jsonb_build_object('scan', {{ !$('Webhook: AI steps only (website)').isExecuted }}))\nRETURNING id;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "scan-if",
+      "name": "Scan job boards?",
+      "notesInFlow": true,
+      "notes": "false = website (AI steps only)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        200
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "scan",
+              "leftValue": "={{ !$('Webhook: AI steps only (website)').isExecuted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-job_intake",
+      "name": "Run: job intake (scan)",
+      "notesInFlow": true,
+      "notes": "Public ATS APIs + HN, no AI",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        780,
+        80
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "3DtG5rP2K7tA7L8e"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "run-resume_skills",
+      "name": "Run: resume skills",
+      "notesInFlow": true,
+      "notes": "Only if the resume changed",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1040,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ukyhRn9f9R994xfq"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "run-job_screening",
+      "name": "Run: job screening",
+      "notesInFlow": true,
+      "notes": "Junior + Israel/remote?",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1560,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "aNdo8YyWTap1asdO"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "run-job_skills",
+      "name": "Run: job skills",
+      "notesInFlow": true,
+      "notes": "Skills each job asks for",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1820,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "PMvwSb6DxUhVHUwh"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "run-skill_ease",
+      "name": "Run: skill ease",
+      "notesInFlow": true,
+      "notes": "How easy for you (1–5)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        2340,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "fSUhhG7GEbvXMZhw"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "run-weekly_plan",
+      "name": "Run: weekly plan (if due)",
+      "notesInFlow": true,
+      "notes": "Friday, or later if missed",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        2600,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "orjGLRYOscOslVcL"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "log-finished",
+      "name": "Log: finished",
+      "notesInFlow": true,
+      "notes": "automation_runs: pipeline success",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        2860,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO automation_runs (task, status, details)\nVALUES ('pipeline', 'success', jsonb_build_object('scan', {{ !$('Webhook: AI steps only (website)').isExecuted }}))\nRETURNING id;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "called-catchup",
+      "name": "Called by catch-up check",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        600
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "run-hot_job_alert",
+      "name": "Run: hot job alert",
+      "notesInFlow": true,
+      "notes": "Discord ping, great match",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        2080,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "P38U8VFvIXYBCpAd"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "run-alert_jobs",
+      "name": "Run: jobs from alert emails",
+      "notesInFlow": true,
+      "notes": "LinkedIn/Indeed/Drushim/AllJobs emails",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1300,
+        200
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "P0TepnLVXTKRTQYh"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -229
+      ],
+      "parameters": {
+        "content": "### ① Start\n• **Schedule** – Sun–Thu 10:30 & 16:00\n• **Run manually** – editor test (with scan)\n• **Webhook** – website, AI steps only (no scan)\n• **Called by catch-up check** – a missed slot (with scan)",
+        "width": 240,
+        "height": 999,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        -2
+      ],
+      "parameters": {
+        "content": "### ② Scan the job boards\nLogs `pipeline started`. Scans only if this run did not come from the website webhook.",
+        "width": 700,
+        "height": 372,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        118
+      ],
+      "parameters": {
+        "content": "### ③ AI steps, in order (each one skips itself if nothing waits)\nResume → jobs from alert emails → screen new jobs → extract their skills → 🔥 hot job alert (no AI) → rate how easy each skill is for you → weekly plan (only when due). Order matters: each step uses the previous one's results.",
+        "width": 1740,
+        "height": 252,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        97
+      ],
+      "parameters": {
+        "content": "### ④ Done\nLogs `pipeline success` (Status page).",
+        "width": 240,
+        "height": 273,
+        "color": 4
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -466
+      ],
+      "parameters": {
+        "content": "## Career pipeline – the main schedule\n**Sun–Thu 10:30 & 16:00** (when HR posts jobs): scan the public job boards, then run every AI step once, in order. Like a Make scenario that calls other scenarios: each **Run:** node starts another workflow and waits for it.\nEach step calls Claude **only if it has waiting work** (new jobs, new skills, changed resume, missing plan) – otherwise it costs nothing. If Claude fails (e.g. usage limit) the work stays waiting and the next run picks it up. A failing step does not stop the others.\n**Website** (Add a job, resume upload, \"Run AI steps now\") starts the same chain **without** the scan. **Missed a slot** (PC off, Docker down)? *Catch-up check* runs this once when n8n is back.",
+        "width": 1100,
+        "height": 197,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Sun–Thu 10:30 & 16:00": {
+      "main": [
+        [
+          {
+            "node": "Log: started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Log: started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: AI steps only (website)": {
+      "main": [
+        [
+          {
+            "node": "Log: started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log: started": {
+      "main": [
+        [
+          {
+            "node": "Scan job boards?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scan job boards?": {
+      "main": [
+        [
+          {
+            "node": "Run: job intake (scan)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run: resume skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: job intake (scan)": {
+      "main": [
+        [
+          {
+            "node": "Run: resume skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: resume skills": {
+      "main": [
+        [
+          {
+            "node": "Run: jobs from alert emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: job screening": {
+      "main": [
+        [
+          {
+            "node": "Run: job skills",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: job skills": {
+      "main": [
+        [
+          {
+            "node": "Run: hot job alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: skill ease": {
+      "main": [
+        [
+          {
+            "node": "Run: weekly plan (if due)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: weekly plan (if due)": {
+      "main": [
+        [
+          {
+            "node": "Log: finished",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by catch-up check": {
+      "main": [
+        [
+          {
+            "node": "Log: started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: hot job alert": {
+      "main": [
+        [
+          {
+            "node": "Run: skill ease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run: jobs from alert emails": {
+      "main": [
+        [
+          {
+            "node": "Run: job screening",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

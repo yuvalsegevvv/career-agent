@@ -1,0 +1,470 @@
+{
+  "id": "tk1jeqSKecH3vQLh",
+  "name": "Discord notices – new weekly plan + repeated failures (no AI)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "notice-0",
+      "name": "Called by weekly plan / catch-up check",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "notice-1",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "notice-2",
+      "name": "Notices waiting",
+      "notesInFlow": true,
+      "notes": "View notices_pending",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT coalesce(json_agg(json_build_object('kind', kind, 'ref', ref, 'payload', payload) ORDER BY at), '[]')::text AS input,\n       count(*)::int AS n\nFROM notices_pending;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "notice-3",
+      "name": "Anything to send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        200
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "any",
+              "leftValue": "={{ $json.n > 0 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "notice-4",
+      "name": "Nothing to send",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        520,
+        460
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "notice-5",
+      "name": "Input to file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        780,
+        120
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "input",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "notices.json",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "notice-6",
+      "name": "Write to /files/.ai",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        120
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/notices-{{ $execution.id }}.json",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "notice-7",
+      "name": "Send to Discord",
+      "notesInFlow": true,
+      "notes": "node /prompts/discord-notify.js",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        120
+      ],
+      "parameters": {
+        "command": "=mkdir -p /files/.ai && cd /files/.ai && F=notices-{{ $execution.id }}.json && node /prompts/discord-notify.js $F; rm -f $F; exit 0"
+      }
+    },
+    {
+      "id": "notice-8",
+      "name": "Parse result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        120
+      ],
+      "parameters": {
+        "jsCode": "// One JSON line from discord-notify.js. Only refs matching the view's format are used in SQL.\nconst ex = $input.first().json;\nlet r;\ntry { r = JSON.parse(String(ex.stdout || '').trim().split('\\n').pop()); }\ncatch (e) { r = { error: 'no result from discord-notify.js: ' + String(ex.stderr || e.message).slice(0, 300) }; }\nconst ok = (a) => (a || []).filter(x => /^(plan|fail):[a-z_0-9:]+$/.test(x));\nconst sent = ok(r.sent_refs), skipped = ok(r.skipped_refs), failed = r.failed || [];\nconst error = r.error || (failed.length ? failed.map(f => f.error).join(' | ').slice(0, 500) : null);\nreturn [{ json: { result: r, sent: JSON.stringify(sent), skipped: JSON.stringify(skipped), handled: sent.length + skipped.length, error } }];"
+      }
+    },
+    {
+      "id": "notice-9",
+      "name": "Mark as handled",
+      "notesInFlow": true,
+      "notes": "Table discord_notices",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        2080,
+        20
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "=INSERT INTO discord_notices (kind, ref, sent)\nSELECT n.kind, n.ref, n.ref IN (SELECT jsonb_array_elements_text('{{ $json.sent }}'::jsonb))\nFROM notices_pending n\nWHERE n.ref IN (SELECT jsonb_array_elements_text('{{ $json.sent }}'::jsonb) UNION SELECT jsonb_array_elements_text('{{ $json.skipped }}'::jsonb))\nON CONFLICT (kind, ref) DO NOTHING;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "notice-10",
+      "name": "Log",
+      "notesInFlow": true,
+      "notes": "automation_runs: discord_notice",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2340,
+        20
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "value": {
+            "task": "discord_notice",
+            "status": "={{ $('Parse result').first().json.error ? 'failed' : 'success' }}",
+            "items": "={{ $('Parse result').first().json.handled }}",
+            "error": "={{ $('Parse result').first().json.error || '' }}",
+            "details": "={{ JSON.stringify($('Parse result').first().json.result) }}"
+          },
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -24
+      ],
+      "parameters": {
+        "content": "### ① Start\n**Called by** the weekly plan or the catch-up check, or **Run manually**.",
+        "width": 240,
+        "height": 494,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        118
+      ],
+      "parameters": {
+        "content": "### ② Anything to send?\nOne SQL query on `notices_pending`. Nothing → stops here.",
+        "width": 440,
+        "height": 512,
+        "color": 2
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        740,
+        38
+      ],
+      "parameters": {
+        "content": "### ③ Send\n`/prompts/discord-notify.js` builds one message per notice and posts it.",
+        "width": 960,
+        "height": 252,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        -104
+      ],
+      "parameters": {
+        "content": "### ④ Remember + log\nSent (or Discord not set) → `discord_notices`, never sent twice. A failed post stays waiting → retried in 10 min.",
+        "width": 440,
+        "height": 294,
+        "color": 4
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -341
+      ],
+      "parameters": {
+        "content": "## Discord notices – new weekly plan + repeated failures (no AI)\n• **New weekly plan**: called by *AI weekly plan* right after a plan is saved → posts the top 3 skills, the quest, the coding quest, readings and videos. A regenerated plan is posted again as \"updated\".\n• **Failure alert**: a task that failed **3 runs in a row** (e.g. Claude logged out, mailbox password revoked, backup failing) is posted **once per streak**; a success ends the streak.\nThe *Catch-up check* calls this every 10 min when something waits, so a failed Discord post is retried. Rules: views `notices_pending`, `failure_streaks` (sql/014). Discord not set → notices are only marked, so nothing floods later.",
+        "width": 1100,
+        "height": 197,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Called by weekly plan / catch-up check": {
+      "main": [
+        [
+          {
+            "node": "Notices waiting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Notices waiting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notices waiting": {
+      "main": [
+        [
+          {
+            "node": "Anything to send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to send?": {
+      "main": [
+        [
+          {
+            "node": "Input to file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing to send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input to file": {
+      "main": [
+        [
+          {
+            "node": "Write to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "Send to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to Discord": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "Mark as handled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as handled": {
+      "main": [
+        [
+          {
+            "node": "Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

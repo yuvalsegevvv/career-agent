@@ -1,0 +1,726 @@
+{
+  "id": "3DtG5rP2K7tA7L8e",
+  "name": "Job intake – public job boards (run by the Career pipeline)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "job-intake-node-2",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "job-intake-node-3",
+      "name": "Get scan window",
+      "notesInFlow": true,
+      "notes": "cutoff = last success (7–30 days)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH local AS (SELECT now() AT TIME ZONE 'Asia/Jerusalem' AS t),\nslot AS (\n  SELECT ((date_trunc('week', t) + interval '3 days 16 hours')\n          - CASE WHEN t < date_trunc('week', t) + interval '3 days 16 hours' THEN interval '7 days' ELSE interval '0' END)\n         AT TIME ZONE 'Asia/Jerusalem' AS due_at\n  FROM local),\nruns AS (\n  SELECT max(started_at) FILTER (WHERE status = 'success') AS last_ok,\n         max(started_at) FILTER (WHERE status = 'started') AS last_try\n  FROM automation_runs WHERE task = 'job_intake')\nSELECT due_at, last_ok, last_try,\n       ((last_ok IS NULL OR last_ok < due_at) AND (last_try IS NULL OR last_try < now() - interval '6 hours')) AS should_run,\n       GREATEST(LEAST(now() - interval '168 hours', COALESCE(last_ok, now() - interval '168 hours')),\n                now() - interval '30 days') AS cutoff\nFROM slot, runs;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-4",
+      "name": "Due (or manual)?",
+      "notesInFlow": true,
+      "notes": "Pipeline / manual always pass",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "due",
+              "leftValue": "={{ $json.should_run || $('Run manually').isExecuted || $('Called by pipeline').isExecuted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "job-intake-node-5",
+      "name": "Log: started",
+      "notesInFlow": true,
+      "notes": "automation_runs: job_intake",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "job_intake",
+            "status": "started",
+            "details": "={{ JSON.stringify({ cutoff: $('Get scan window').first().json.cutoff, manual: $('Run manually').isExecuted }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-6",
+      "name": "Get active sources",
+      "notesInFlow": true,
+      "notes": "Table job_sources",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, kind, name, url FROM job_sources WHERE active ORDER BY id;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-7",
+      "name": "Fetch source (read-only GET)",
+      "notesInFlow": true,
+      "notes": "One request per source",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "career-agent (personal, non-commercial job tracker)"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-8",
+      "name": "Normalize + filter (IL/remote, junior)",
+      "notesInFlow": true,
+      "notes": "Same shape for every ATS",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "alwaysOutputData": true,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Normalize + filter jobs from all ATS / remote-board sources. No AI.\n// Keeps: posted since the cutoff (last 168h, or since the last successful run if that was longer ago – so a\n// missed week leaves no gap), software-ish title, Israel or remote-open-to-Israel, not senior/student.\nconst cutoff = Date.parse($('Get scan window').first().json.cutoff);\n\n// Title must name a software role (a role noun, not just a topic like \"AI\" or \"platform\").\nconst SW = /(engineer|developer|programmer|full.?stack|front.?end|back.?end|devops|\\bsre\\b|\\bqa\\b|tester|data (scientist|engineer|analyst)|machine learning|security researcher|מפתח|מתכנת|מהנדס|בודק)/i;\nconst NOT_SW = /(sales|pre.?sales|account (executive|manager)|marketing|recruit|talent|legal|counsel|finance|accountant|payroll|\\bhr\\b|people partner|customer success|office|\\bbdr\\b|\\bsdr\\b|receivable|payable|mechanical|electrical|civil|chemical|hardware|rater|trainer|annotat)/i;\nconst TOO_SENIOR = /\\b(senior|sr\\.?|staff|principal|lead|leader|head|manager|director|architect|vp|chief|distinguished)\\b|בכיר|ראש צוות/i;\nconst STUDENT = /\\b(student|intern|internship|working student)\\b|סטודנט/i;\nconst JUNIOR = /\\b(junior|jr\\.?|entry|graduate|new grad|associate)\\b|ג'וניור|ללא ניסיון/i;\nconst IL = /israel|tel[ -]?aviv|herzliy?a|haifa|jerusalem|ramat[ -]gan|petah|petach|ra'?anana|netanya|be'?er[ -]?sheva|rehovot|yokneam|hod hasharon|kfar saba|rosh ha'?ayin|modi'?in|ישראל|תל אביב/i;\nconst OPEN_REMOTE = /worldwide|anywhere|global|emea|international|middle east|^\\s*remote\\s*$/i;\n\nconst decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"')\n  .replace(/&#39;|&#x27;/g, \"'\").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\nconst text = h => !h ? null : decode(decode(String(h))\n  .replace(/<(br|\\/p|\\/div|\\/li|\\/h\\d)[^>]*>/gi, '\\n').replace(/<[^>]+>/g, ' '))\n  .replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 20000);\n\n// One mapper per source kind -> common shape\nconst mappers = {\n  greenhouse: (b, s) => (b.jobs || []).map(j => ({\n    id: j.id, url: j.absolute_url, apply: j.absolute_url, company: s.name, title: j.title,\n    location: j.location?.name || '', remote: /remote/i.test(j.location?.name || ''),\n    posted: Date.parse(j.first_published || j.updated_at), desc: text(j.content) })),\n  lever: (b, s) => (Array.isArray(b) ? b : []).map(j => ({\n    id: j.id, url: j.hostedUrl, apply: j.applyUrl, company: s.name, title: j.text,\n    location: [...new Set([j.categories?.location, ...(j.categories?.allLocations || [])].filter(Boolean))].join(' / '),\n    remote: j.workplaceType === 'remote', posted: j.createdAt,\n    desc: [j.descriptionPlain, ...(j.lists || []).map(l => l.text + '\\n' + text(l.content)), j.additionalPlain].filter(Boolean).join('\\n\\n') })),\n  ashby: (b, s) => (b.jobs || []).filter(j => j.isListed !== false).map(j => ({\n    id: j.id, url: j.jobUrl, apply: j.applyUrl, company: s.name, title: j.title,\n    location: [j.location, ...(j.secondaryLocations || []).map(x => x.location || x)].filter(Boolean).join(' / '),\n    remote: !!j.isRemote, posted: Date.parse(j.publishedAt), desc: j.descriptionPlain })),\n  smartrecruiters: (b, s) => (b.content || []).map(j => ({\n    id: j.id, url: `https://jobs.smartrecruiters.com/${j.company?.identifier}/${j.id}`,\n    apply: `https://jobs.smartrecruiters.com/${j.company?.identifier}/${j.id}`, company: j.company?.name || s.name, title: j.name,\n    location: j.location?.fullLocation || [j.location?.city, j.location?.country].filter(Boolean).join(', '),\n    remote: !!j.location?.remote, posted: Date.parse(j.releasedDate), desc: null, level: j.experienceLevel?.id })),\n  himalayas: (b) => (b.jobs || []).map(j => {\n    const r = j.locationRestrictions || [];\n    return { id: j.guid, url: j.guid, apply: j.applicationLink, company: j.companyName, title: j.title,\n      location: r.length === 0 ? 'Remote – worldwide' : (r.includes('Israel') ? `Remote – ${r.length} countries incl. Israel` : r.join(', ')),\n      remote: true, openIL: r.length === 0 || r.includes('Israel'), posted: j.pubDate * 1000,\n      desc: text(j.description), level: (j.seniority || []).join(', ') };\n  }),\n  jobicy: (b) => (b.jobs || []).map(j => ({\n    id: j.id, url: j.url, apply: j.url, company: j.companyName, title: text(j.jobTitle), location: j.jobGeo,\n    remote: true, posted: Date.parse(j.pubDate), desc: text(j.jobDescription), level: j.jobLevel })),\n  remotive: (b) => (b.jobs || []).map(j => ({\n    id: j.id, url: j.url, apply: j.url, company: j.company_name, title: j.title, location: j.candidate_required_location,\n    remote: true, posted: Date.parse(j.publication_date + (/[zZ+]/.test(j.publication_date.slice(19)) ? '' : 'Z')), desc: text(j.description) })),\n  remoteok: (b) => (Array.isArray(b) ? b : []).filter(j => j.id && j.position).map(j => ({\n    id: j.id, url: j.url, apply: j.apply_url || j.url, company: j.company, title: j.position,\n    location: j.location || 'Worldwide', remote: true, posted: j.epoch * 1000, desc: text(j.description) })),\n};\n\nconst sources = $('Get active sources').all();\nconst out = [];\nconst stats = {};\n$input.all().forEach((item, i) => {\n  const s = sources[i].json;\n  const st = stats[s.name] = { fetched: 0, kept: 0, status: item.json.statusCode ?? 'error' };\n  if (item.json.statusCode !== 200 || !item.json.body) return;\n  let jobs;\n  try { jobs = mappers[s.kind](item.json.body, s); } catch (e) { st.status = 'parse error: ' + e.message; return; }\n  st.fetched = jobs.length;\n  for (const j of jobs) {\n    const title = (j.title || '').trim();\n    const level = String(j.level || '');\n    if (!title || !(j.posted >= cutoff)) continue;                      // last 168h only\n    if (!SW.test(title) || NOT_SW.test(title)) continue;                 // software roles\n    if (STUDENT.test(title) || /intern/i.test(level)) continue;          // no student jobs\n    const juniorFlag = JUNIOR.test(title) || /junior|entry/i.test(level);\n    if (TOO_SENIOR.test(title) && !juniorFlag) continue;                 // no senior jobs\n    if (/senior|mid|director|executive|lead/i.test(level) && !/junior|entry/i.test(level) && level !== 'mid_senior_level') continue;\n    const openIL = j.openIL ?? (IL.test(j.location || '') || (j.remote || /remote/i.test(j.location || '')) && OPEN_REMOTE.test(j.location || 'remote'));\n    if (!openIL) continue;                                               // Israel or remote open to Israel\n    st.kept++;\n    out.push({ json: {\n      source: s.kind, source_name: s.name, external_id: String(j.id),\n      source_url: j.url || null, apply_url: j.apply || j.url || null,\n      company: j.company || s.name, title: title.slice(0, 300), location: (j.location || '').slice(0, 300),\n      is_remote: !!j.remote, seniority_hint: juniorFlag ? 'junior' : 'unspecified',\n      description: j.desc || null, posted_at: new Date(j.posted).toISOString(),\n      raw: { source_id: s.id, level: level || null },\n    } });\n  }\n});\nconsole.log('job intake stats', JSON.stringify(stats));\nreturn out;\n"
+      }
+    },
+    {
+      "id": "job-intake-node-9",
+      "name": "HN: find latest thread",
+      "notesInFlow": true,
+      "notes": "Algolia search, continues on error",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        880,
+        400
+      ],
+      "parameters": {
+        "url": "https://hn.algolia.com/api/v1/search_by_date?tags=story,author_whoishiring&hitsPerPage=5",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "career-agent (personal, non-commercial job tracker)"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-10",
+      "name": "HN: get thread comments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        1100,
+        400
+      ],
+      "parameters": {
+        "url": "={{ 'https://hn.algolia.com/api/v1/items/' + ((($json.hits || []).find(h => /who is hiring/i.test(h.title)) || {}).objectID || 'none') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "career-agent (personal, non-commercial job tracker)"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-11",
+      "name": "HN: normalize + filter",
+      "notesInFlow": true,
+      "notes": "Israel / open remote only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1320,
+        400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// HN \"Who is hiring?\" thread -> one job per top-level comment. No AI.\n// Keeps: posted in the last 168h, first line mentions Israel or an open (not US/EU-only) remote, not senior-only/student.\nconst cutoff = Date.parse($('Get scan window').first().json.cutoff);\nconst IL = /israel|tel[ -]?aviv|herzliy?a|haifa|jerusalem/i;\n// Remote only counts when it's explicitly open beyond US/EU (HN posts often say just \"REMOTE\" but mean US-only).\nconst OPEN_REMOTE = /worldwide|anywhere|global|emea|international|israel/i;\nconst NOT_SW = /(sales|appointment setter|marketing|recruit|account executive|\\bcsm\\b|customer success)/i;\nconst TOO_SENIOR = /\\b(senior|sr\\.?|staff|principal|lead|head|manager|director|architect|vp)\\b/i;\nconst JUNIOR = /\\b(junior|jr\\.?|entry|graduate|new grad)\\b/i;\nconst STUDENT = /\\b(student|intern|internship)\\b/i;\n\nconst decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"')\n  .replace(/&#x27;|&#39;/g, \"'\").replace(/&#x2F;/g, '/').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\nconst text = h => decode(String(h || '').replace(/<p>/gi, '\\n\\n').replace(/<[^>]+>/g, '')).trim();\n\n// An HN error (Algolia down, no thread) arrives as an item with `error` → no HN jobs, the other sources go on.\nconst thread = $input.first().json || {};\nconst out = [];\nfor (const c of thread.children || []) {\n  if (!c.text || !(c.created_at_i * 1000 >= cutoff)) continue;\n  const body = text(c.text);\n  const first = body.split('\\n')[0].slice(0, 300);\n  const remote = /remote/i.test(first);\n  const openIL = IL.test(first) || (remote && OPEN_REMOTE.test(first));\n  if (!openIL) continue;\n  if (NOT_SW.test(first)) continue;\n  const juniorFlag = JUNIOR.test(first);\n  if (STUDENT.test(first) && !juniorFlag) continue;\n  if (TOO_SENIOR.test(first) && !juniorFlag) continue;\n  out.push({ json: {\n    source: 'hn', source_name: thread.title, external_id: String(c.id),\n    source_url: `https://news.ycombinator.com/item?id=${c.id}`, apply_url: `https://news.ycombinator.com/item?id=${c.id}`,\n    company: first.split('|')[0].trim().slice(0, 200), title: first, location: first,\n    is_remote: remote, seniority_hint: juniorFlag ? 'junior' : 'unspecified',\n    description: body.slice(0, 20000), posted_at: new Date(c.created_at_i * 1000).toISOString(),\n    raw: { thread_id: thread.id, author: c.author },\n  } });\n}\nconsole.log('hn kept', out.length, 'of', (thread.children || []).length);\nreturn out;\n"
+      }
+    },
+    {
+      "id": "job-intake-node-12",
+      "name": "Merge",
+      "notesInFlow": true,
+      "notes": "Both lists together",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "alwaysOutputData": true,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "mode": "append"
+      }
+    },
+    {
+      "id": "job-intake-node-13",
+      "name": "Drop empty items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().filter(i => i.json.external_id);"
+      }
+    },
+    {
+      "id": "job-intake-node-14",
+      "name": "Insert new jobs",
+      "notesInFlow": true,
+      "notes": "Skip on conflict = no duplicates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "jobs"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "job-intake-node-15",
+      "name": "Log: success",
+      "notesInFlow": true,
+      "notes": "automation_runs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        1760,
+        320
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "job_intake",
+            "status": "success",
+            "items": "={{ $('Merge').all().filter(i => i.json.external_id).length }}",
+            "details": "={{ JSON.stringify({ cutoff: $('Get scan window').first().json.cutoff, candidates: $('Merge').all().filter(i => i.json.external_id).length, failed_sources: $('Fetch source (read-only GET)').all().map((it, i) => it.json.statusCode === 200 && it.json.body ? null : (($('Get active sources').all()[i] || {}).json || {}).name).filter(Boolean), hn: (($('HN: get thread comments').first() || {}).json || {}).children ? 'ok' : 'failed' }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "job_intake-called",
+      "name": "Called by pipeline",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -3
+      ],
+      "parameters": {
+        "content": "### ① Start\n**Called by pipeline** (normal) or **Run manually**.",
+        "width": 240,
+        "height": 473,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        97
+      ],
+      "parameters": {
+        "content": "### ② Time window\nLooks at posts since the last successful scan (at least 7 days, at most 30) – a missed run leaves no gap.",
+        "width": 620,
+        "height": 273,
+        "color": 2
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        -103
+      ],
+      "parameters": {
+        "content": "### ③ Company boards + remote boards\nOne GET per active row of `job_sources`, then filter (title, seniority, location, date).",
+        "width": 620,
+        "height": 273,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        297
+      ],
+      "parameters": {
+        "content": "### ③ Hacker News \"Who is hiring?\"\nLatest monthly thread via the Algolia API; one job per top-level comment. If Algolia is down this branch gives no jobs – the scan goes on.",
+        "width": 620,
+        "height": 273,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        18
+      ],
+      "parameters": {
+        "content": "### ④ Save\nInsert into `jobs`, skip ones already there (same source + id). Log success.",
+        "width": 620,
+        "height": 472,
+        "color": 4
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -340
+      ],
+      "parameters": {
+        "content": "## Job intake – public job boards (no AI)\nStarted by the **Career pipeline**. Reads only **public, keyless, ToS-allowed** sources: Greenhouse / Lever / Ashby / SmartRecruiters boards of Israeli companies, remote boards (Himalayas, Jobicy, Remotive, RemoteOK) and HN \"Who is hiring\". Never LinkedIn / Indeed / Drushim / AllJobs / Facebook.\nKeeps software roles in Israel or open remote, drops senior/lead/manager/intern. Saves new posts to `jobs` (duplicates skipped). Add a company = add a row to `job_sources`.\n**A source that does not answer is skipped, the rest are still saved** (boards and HN both continue on error); the log row lists `failed_sources` and `hn` ok/failed.",
+        "width": 1100,
+        "height": 197,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Get scan window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get scan window": {
+      "main": [
+        [
+          {
+            "node": "Due (or manual)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Due (or manual)?": {
+      "main": [
+        [
+          {
+            "node": "Log: started",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Log: started": {
+      "main": [
+        [
+          {
+            "node": "Get active sources",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HN: find latest thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get active sources": {
+      "main": [
+        [
+          {
+            "node": "Fetch source (read-only GET)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch source (read-only GET)": {
+      "main": [
+        [
+          {
+            "node": "Normalize + filter (IL/remote, junior)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + filter (IL/remote, junior)": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HN: find latest thread": {
+      "main": [
+        [
+          {
+            "node": "HN: get thread comments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HN: get thread comments": {
+      "main": [
+        [
+          {
+            "node": "HN: normalize + filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HN: normalize + filter": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Drop empty items",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop empty items": {
+      "main": [
+        [
+          {
+            "node": "Insert new jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Get scan window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

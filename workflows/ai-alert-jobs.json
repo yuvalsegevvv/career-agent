@@ -1,0 +1,704 @@
+{
+  "id": "P0TepnLVXTKRTQYh",
+  "name": "AI: jobs from alert emails (Haiku, low effort)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "alert-ai-0",
+      "name": "Called by pipeline",
+      "notesInFlow": true,
+      "notes": "Normal way in",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "alert-ai-1",
+      "name": "Run manually",
+      "notesInFlow": true,
+      "notes": "Test from the editor",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "alert-ai-2",
+      "name": "Webhook: run now (website)",
+      "webhookId": "career-run-alert-jobs",
+      "notesInFlow": true,
+      "notes": "Website \"Run now\" button",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        500
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/run/alert-jobs",
+        "responseMode": "lastNode",
+        "responseData": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "alert-ai-3",
+      "name": "Get backlog (alert emails)",
+      "notesInFlow": true,
+      "notes": "Max 15 per run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT id, site, subject, body_html, body_text\nFROM alert_emails\nWHERE parsed_at IS NULL\nORDER BY received_at, id\nLIMIT 15;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "alert-ai-4",
+      "name": "Emails as one JSON file",
+      "notesInFlow": true,
+      "notes": "Input for alert-jobs.js",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const rows = $input.all().map(i => i.json);\nreturn [{ json: { text: JSON.stringify(rows), ids: rows.map(r => r.id) } }];"
+      }
+    },
+    {
+      "id": "alert-ai-5",
+      "name": "Prompt to file",
+      "notesInFlow": true,
+      "notes": "Text → file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "text",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "emails.json",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "alert-ai-6",
+      "name": "Write emails to /files/.ai",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/alerts-{{ $execution.id }}.json",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "alert-ai-7",
+      "name": "alert-jobs.js (links + claude -p Haiku)",
+      "notesInFlow": true,
+      "notes": "Prompt: /prompts/alert-jobs.*",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueRegularOutput",
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "executeOnce": true,
+        "command": "=cd /files/.ai && F=alerts-{{ $execution.id }}.json && timeout 900 node /prompts/alert-jobs.js run $F; rm -f $F; exit 0"
+      }
+    },
+    {
+      "id": "alert-ai-8",
+      "name": "Parse result",
+      "notesInFlow": true,
+      "notes": "Valid JSON for every item?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Output of prompts/alert-jobs.js: one JSON line. Anything unexpected = failed run; the emails stay pending.\nconst ex = $input.first().json;\nlet r;\ntry {\n  const line = String(ex.stdout || '').trim().split('\\n').filter(Boolean).pop();\n  if (!line) throw new Error('no output from alert-jobs.js');\n  r = JSON.parse(line);\n  if (r.ok && !(r.payload && Array.isArray(r.payload.emails))) throw new Error('no payload');\n} catch (e) {\n  r = { ok: false, error: String(e.message || e).slice(0, 800) + (ex.stderr ? ' | ' + String(ex.stderr).slice(0, 400) : '') };\n}\nconst jobs = r.ok ? r.payload.emails.reduce((n, e) => n + e.jobs.length, 0) : 0;\nreturn [{ json: { ok: !!r.ok, error: r.error || null, limit_hit: !!r.limit_hit, payload: r.payload || null, usage: r.usage || null,\n                  stats: r.stats || null, jobs } }];"
+      }
+    },
+    {
+      "id": "alert-ai-9",
+      "name": "AI call OK?",
+      "notesInFlow": true,
+      "notes": "true → save / false → log failure",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "alert-ai-10",
+      "name": "Store raw AI result",
+      "notesInFlow": true,
+      "notes": "Table ai_results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "ai_results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "alert_jobs",
+            "payload": "={{ JSON.stringify($json.payload) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "alert-ai-11",
+      "name": "Add the jobs",
+      "notesInFlow": true,
+      "notes": "apply_ai_results() → jobs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2200,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT apply_ai_results() AS applied, (SELECT apply_error FROM ai_results ORDER BY id DESC LIMIT 1) AS apply_error;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "alert-ai-12",
+      "name": "Log: success",
+      "notesInFlow": true,
+      "notes": "automation_runs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2420,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "alert_jobs",
+            "status": "={{ $json.apply_error ? \"failed\" : \"success\" }}",
+            "items": "={{ $('Parse result').first().json.jobs }}",
+            "error": "={{ $json.apply_error || \"\" }}",
+            "details": "={{ JSON.stringify({ emails: $('Emails as one JSON file').first().json.ids.length, stats: $('Parse result').first().json.stats, usage: $('Parse result').first().json.usage }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "alert-ai-13",
+      "name": "Log: failed (emails stay pending)",
+      "notesInFlow": true,
+      "notes": "Retried next run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        1980,
+        480
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "alert_jobs",
+            "status": "failed",
+            "items": 0,
+            "error": "={{ $json.error }}",
+            "details": "={{ JSON.stringify({ limit_hit: $json.limit_hit }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -150
+      ],
+      "parameters": {
+        "content": "### ① Start\nThree ways in, same steps after:\n• **Called by pipeline** – the normal way (Sun–Thu 10:30 & 16:00)\n• **Run manually** – test button in this editor\n• **Webhook** – \"Run now\" button on the website",
+        "width": 240,
+        "height": 820,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        118
+      ],
+      "parameters": {
+        "content": "### ② Waiting work\nAlert emails not parsed yet (max 15), as one JSON file.",
+        "width": 620,
+        "height": 252,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        97
+      ],
+      "parameters": {
+        "content": "### ③ Links + one Claude call\n`node /prompts/alert-jobs.js` finds the job links per site, then one `claude -p` (Haiku, low) with `/prompts/alert-jobs.*`. **Parse result** checks the answer.",
+        "width": 1060,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        -24
+      ],
+      "parameters": {
+        "content": "### ④ Save\nThe raw answer goes to `ai_results`, then `apply_ai_results()` (SQL) writes the jobs into `jobs` (`apply_alert_jobs`) and marks the emails parsed. A `success` row in `automation_runs` shows up on the website Status page.",
+        "width": 620,
+        "height": 294,
+        "color": 4
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        272
+      ],
+      "parameters": {
+        "content": "### ⑤ Failed (usage limit, bad JSON, timeout…)\nNothing is saved except a `failed` row in `automation_runs` (error text). The work is still waiting, so the next pipeline run simply tries again – nothing gets lost.",
+        "width": 240,
+        "height": 378,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -345
+      ],
+      "parameters": {
+        "content": "## AI: jobs from alert emails (Haiku, low effort)\nPipeline step **before job screening**. `/prompts/alert-jobs.js` takes the job links out of each stored alert email itself (tracking redirects are decoded, never opened); Claude only names title / company / location for those links. A link Claude invents cannot get in. Up to 15 emails per call; no waiting email → no Claude call.\nThe jobs have only the snippet from the email. Paste the posting text on the website (Add a job, same link) to fill it in.",
+        "width": 1100,
+        "height": 155,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (alert emails)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (alert emails)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: run now (website)": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (alert emails)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get backlog (alert emails)": {
+      "main": [
+        [
+          {
+            "node": "Emails as one JSON file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emails as one JSON file": {
+      "main": [
+        [
+          {
+            "node": "Prompt to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt to file": {
+      "main": [
+        [
+          {
+            "node": "Write emails to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write emails to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "alert-jobs.js (links + claude -p Haiku)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "alert-jobs.js (links + claude -p Haiku)": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "AI call OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI call OK?": {
+      "main": [
+        [
+          {
+            "node": "Store raw AI result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (emails stay pending)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store raw AI result": {
+      "main": [
+        [
+          {
+            "node": "Add the jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add the jobs": {
+      "main": [
+        [
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

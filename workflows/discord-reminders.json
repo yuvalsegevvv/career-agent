@@ -1,0 +1,540 @@
+{
+  "id": "DAeACvr3sb9G0cXI",
+  "name": "Discord reminders – unfinished weekly plan (Mon & Wed 10:00)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "sched",
+      "name": "Mon & Wed 10:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 1,3"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "manual",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "called",
+      "name": "Called by catch-up check",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "get",
+      "name": "This week's plan + ticks",
+      "notesInFlow": true,
+      "notes": "View reminder_input",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT row_to_json(r)::text AS input FROM reminder_input r;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "tofile",
+      "name": "Input to file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        520,
+        200
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "input",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "remind.json",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "write",
+      "name": "Write to /files/.ai",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/remind-{{ $execution.id }}.json",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "send",
+      "name": "Decide + send to Discord",
+      "notesInFlow": true,
+      "notes": "node /prompts/discord-remind.js",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        200
+      ],
+      "parameters": {
+        "command": "=cd /files/.ai && F=remind-{{ $execution.id }}.json && node /prompts/discord-remind.js $F {{ $('Run manually').isExecuted ? '--force' : '' }}; rm -f $F; exit 0"
+      }
+    },
+    {
+      "id": "parse",
+      "name": "Parse result",
+      "notesInFlow": true,
+      "notes": "sent / reason / error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const ex = $input.first().json;\nlet result;\ntry { result = JSON.parse(String(ex.stdout || '').trim().split('\\n').pop()); }\ncatch (e) { result = { sent: false, error: 'no result from discord-remind.js: ' + String(ex.stderr || e.message).slice(0, 300) }; }\nreturn [{ json: { ok: !result.error, result } }];"
+      }
+    },
+    {
+      "id": "ok",
+      "name": "OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        200
+      ],
+      "parameters": {
+        "options": {},
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "logok",
+      "name": "Log: success (sent or not needed)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        1820,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "value": {
+            "task": "discord_reminder",
+            "status": "success",
+            "details": "={{ JSON.stringify($json.result) }}",
+            "items": "={{ $json.result.sent ? 1 : 0 }}"
+          },
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "logfail",
+      "name": "Log: failed (retried hourly today)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        1820,
+        300
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "value": {
+            "task": "discord_reminder",
+            "status": "failed",
+            "details": "={{ JSON.stringify($json.result) }}",
+            "error": "={{ $json.result.error }}"
+          },
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -145
+      ],
+      "parameters": {
+        "content": "### ① Start\n• **Mon & Wed 10:00**\n• **Run manually** (always sends if anything is open)\n• **Called by catch-up check**",
+        "width": 240,
+        "height": 715,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        118
+      ],
+      "parameters": {
+        "content": "### ② This week's plan\nPlan + ticks from the view `reminder_input`, written to a temp file.",
+        "width": 700,
+        "height": 252,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        97
+      ],
+      "parameters": {
+        "content": "### ③ Decide + send\n`/prompts/discord-remind.js` applies the Monday/Wednesday rule, builds the message and posts it to Discord.",
+        "width": 700,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        -66
+      ],
+      "parameters": {
+        "content": "### ④ Log\n`automation_runs` task `discord_reminder` (Status page). A failed send is retried hourly by the catch-up check, same day.",
+        "width": 240,
+        "height": 536,
+        "color": 4
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -340
+      ],
+      "parameters": {
+        "content": "## Discord reminders – unfinished weekly-plan items (no AI)\n**Monday 10:00**: only if at most half of the checkpoints (quest steps, criteria, readings, videos) are ticked. **Wednesday 10:00**: if anything is still open. Pings @everyone.\nMissed (PC off)? The catch-up check sends it once, same day. **Run manually** = send now if anything is open. Webhook URL: `DISCORD_WEBHOOK_URL` in `.env`.",
+        "width": 1100,
+        "height": 155,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Mon & Wed 10:00": {
+      "main": [
+        [
+          {
+            "node": "This week's plan + ticks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "This week's plan + ticks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by catch-up check": {
+      "main": [
+        [
+          {
+            "node": "This week's plan + ticks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "This week's plan + ticks": {
+      "main": [
+        [
+          {
+            "node": "Input to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input to file": {
+      "main": [
+        [
+          {
+            "node": "Write to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "Decide + send to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide + send to Discord": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OK?": {
+      "main": [
+        [
+          {
+            "node": "Log: success (sent or not needed)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (retried hourly today)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

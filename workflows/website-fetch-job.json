@@ -1,0 +1,166 @@
+{
+  "id": "QhoisG2IWRngHGpM",
+  "name": "Website – fetch one job from a public ATS API (webhook)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "fetchjob-1",
+      "name": "Webhook: POST /career/fetch-job",
+      "webhookId": "career-fetch-job",
+      "notesInFlow": true,
+      "notes": "Called by the website",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/fetch-job",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "fetchjob-2",
+      "name": "Build API request",
+      "notesInFlow": true,
+      "notes": "Only allowed ATS URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Input (from the website): { ats, board, jobId, region }. Only public, keyless ATS job-board APIs are allowed,\n// and the URL is built here from validated parts – nothing else can be fetched through this webhook.\nconst b = $json.body || {};\nconst ok = (v, re) => typeof v === 'string' && re.test(v);\nconst SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;\nlet apiUrl = null, error = null;\nif (!ok(b.board, SLUG) || !ok(String(b.jobId ?? ''), /^[A-Za-z0-9-]{1,80}$/)) error = 'invalid board or job id';\nelse if (b.ats === 'greenhouse') apiUrl = 'https://boards-api.greenhouse.io/v1/boards/' + b.board + '/jobs/' + b.jobId;\nelse if (b.ats === 'lever') apiUrl = 'https://api.' + (b.region === 'eu' ? 'eu.' : '') + 'lever.co/v0/postings/' + b.board + '/' + b.jobId;\nelse if (b.ats === 'ashby') apiUrl = 'https://api.ashbyhq.com/posting-api/job-board/' + b.board;\nelse if (b.ats === 'smartrecruiters') apiUrl = 'https://api.smartrecruiters.com/v1/companies/' + b.board + '/postings/' + b.jobId;\nelse error = 'unsupported ATS: ' + b.ats;\nreturn [{ json: { ats: b.ats, board: b.board, jobId: String(b.jobId ?? ''), apiUrl: apiUrl || 'about:blank', error } }];"
+      }
+    },
+    {
+      "id": "fetchjob-3",
+      "name": "GET public ATS API",
+      "notesInFlow": true,
+      "notes": "Read-only, no key",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.apiUrl }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "fetchjob-4",
+      "name": "Normalize job",
+      "notesInFlow": true,
+      "notes": "Same shape as job intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One ATS job → the same shape the weekly intake stores (source = ATS kind, external_id = ATS job id).\nconst req = $('Build API request').first().json;\nconst res = $input.first().json;\nconst fail = (error) => [{ json: { ok: false, error } }];\nif (req.error) return fail(req.error);\nif (res.error) return fail('fetch failed: ' + (res.error.message || res.error));\nif (res.statusCode === 404) return fail('job not found (it may be closed)');\nif (res.statusCode !== 200 || !res.body) return fail('ATS API answered HTTP ' + res.statusCode);\n\nconst decode = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"')\n  .replace(/&#39;|&#x27;/g, \"'\").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\nconst text = h => !h ? null : decode(decode(String(h))\n  .replace(/<(br|\\/p|\\/div|\\/li|\\/h\\d)[^>]*>/gi, '\\n').replace(/<[^>]+>/g, ' '))\n  .replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 20000);\nconst iso = v => { const t = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(t) ? new Date(t).toISOString() : null; };\nlet b = res.body;\nif (typeof b === 'string') { try { b = JSON.parse(b); } catch { return fail('ATS API did not return JSON'); } }\n\nlet j;\nif (req.ats === 'greenhouse') {\n  j = { id: b.id, url: b.absolute_url, apply: b.absolute_url, company: b.company_name, title: b.title,\n        location: b.location?.name || '', remote: /remote/i.test(b.location?.name || ''), posted: iso(b.first_published || b.updated_at), desc: text(b.content) };\n} else if (req.ats === 'lever') {\n  j = { id: b.id, url: b.hostedUrl, apply: b.applyUrl, company: null, title: b.text,\n        location: [...new Set([b.categories?.location, ...(b.categories?.allLocations || [])].filter(Boolean))].join(' / '),\n        remote: b.workplaceType === 'remote', posted: iso(b.createdAt),\n        desc: [b.descriptionPlain, ...(b.lists || []).map(l => l.text + '\\n' + text(l.content)), b.additionalPlain].filter(Boolean).join('\\n\\n') };\n} else if (req.ats === 'ashby') {\n  const a = (b.jobs || []).find(x => x.id === req.jobId);\n  if (!a) return fail('job not found on this Ashby board (it may be closed)');\n  j = { id: a.id, url: a.jobUrl, apply: a.applyUrl, company: null, title: a.title,\n        location: [a.location, ...(a.secondaryLocations || []).map(x => x.location || x)].filter(Boolean).join(' / '),\n        remote: !!a.isRemote, posted: iso(a.publishedAt), desc: a.descriptionPlain || text(a.descriptionHtml) };\n} else if (req.ats === 'smartrecruiters') {\n  const s = b.jobAd?.sections || {};\n  j = { id: b.id, url: b.postingUrl || ('https://jobs.smartrecruiters.com/' + req.board + '/' + b.id), apply: b.applyUrl || b.postingUrl,\n        company: b.company?.name, title: b.name,\n        location: b.location?.fullLocation || [b.location?.city, b.location?.country].filter(Boolean).join(', '),\n        remote: !!b.location?.remote, posted: iso(b.releasedDate),\n        desc: [s.jobDescription?.text, s.qualifications?.text, s.additionalInformation?.text].filter(Boolean).map(text).join('\\n\\n') || null };\n}\nif (!j || !j.title) return fail('could not read the job from the ATS answer');\nreturn [{ json: { ok: true, job: {\n  source: req.ats, external_id: String(j.id), source_url: j.url || null, apply_url: j.apply || j.url || null,\n  company: j.company || null, title: String(j.title).trim().slice(0, 300), location: (j.location || '').slice(0, 300),\n  is_remote: !!j.remote, description: j.desc ? String(j.desc).slice(0, 20000) : null, posted_at: j.posted,\n} } }];"
+      }
+    },
+    {
+      "id": "fetchjob-5",
+      "name": "Respond to website",
+      "notesInFlow": true,
+      "notes": "{ok, job} or {ok:false, error}",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        26
+      ],
+      "parameters": {
+        "content": "## Website – fetch one job from a public ATS API\nUsed by the website's **Add a job** page when you paste a Greenhouse / Lever / Ashby / SmartRecruiters link. The website sends `{ats, board, jobId}`; the URL is built here **only from validated parts**, so nothing else can be fetched. Does not write to the database – the website saves the job and then starts the AI steps.",
+        "width": 980,
+        "height": 134,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: POST /career/fetch-job": {
+      "main": [
+        [
+          {
+            "node": "Build API request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build API request": {
+      "main": [
+        [
+          {
+            "node": "GET public ATS API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET public ATS API": {
+      "main": [
+        [
+          {
+            "node": "Normalize job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize job": {
+      "main": [
+        [
+          {
+            "node": "Respond to website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

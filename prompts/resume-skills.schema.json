@@ -1,0 +1,33 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile", "skills"],
+  "properties": {
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["years_professional_experience", "current_or_last_role", "education", "summary"],
+      "properties": {
+        "years_professional_experience": { "type": "number" },
+        "current_or_last_role": { "type": "string" },
+        "education": { "type": "string" },
+        "summary": { "type": "string" }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "category", "level", "evidence", "ai_workflow_relevance"],
+        "properties": {
+          "name": { "type": "string" },
+          "category": { "type": "string", "enum": ["language", "framework", "cloud_devops", "database", "tool", "practice", "ai_workflow", "domain", "concept"] },
+          "level": { "type": "string", "enum": ["strong", "working", "basic"] },
+          "evidence": { "type": "string" },
+          "ai_workflow_relevance": { "type": "integer", "minimum": 0, "maximum": 3 }
+        }
+      }
+    }
+  }
+}

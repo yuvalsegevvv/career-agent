@@ -1,0 +1,117 @@
+{
+  "id": "qDeqHKSSkw8HRYLd",
+  "name": "Test – claude -p from Execute Command",
+  "active": false,
+  "nodes": [
+    {
+      "id": "b1f0c6a2-1111-4a8e-9c01-000000000001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b1f0c6a2-1111-4a8e-9c01-000000000002",
+      "name": "Webhook (local test)",
+      "webhookId": "7c2d9e4a-5b3f-4e61-8a2d-3f9b1c0e7a21",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "claude-test",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "b1f0c6a2-1111-4a8e-9c01-000000000003",
+      "name": "Run claude -p",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        260,
+        100
+      ],
+      "parameters": {
+        "command": "claude -p \"reply with OK\" --output-format json"
+      }
+    },
+    {
+      "id": "b1f0c6a2-1111-4a8e-9c01-000000000004",
+      "name": "Parse result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = JSON.parse($json.stdout);\nreturn { json: { ok: !r.is_error, result: r.result, cost_usd_equiv: r.total_cost_usd, duration_ms: r.duration_ms, exitCode: $json.exitCode } };"
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -153
+      ],
+      "parameters": {
+        "content": "## Test – `claude -p` from n8n (inactive)\nSetup check only: runs `claude -p \"reply with OK\"` inside the n8n container and parses the JSON. Use it to see if Claude is still logged in. Not part of the schedule.",
+        "width": 700,
+        "height": 113,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Run claude -p",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook (local test)": {
+      "main": [
+        [
+          {
+            "node": "Run claude -p",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run claude -p": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

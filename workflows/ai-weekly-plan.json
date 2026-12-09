@@ -1,0 +1,912 @@
+{
+  "id": "orjGLRYOscOslVcL",
+  "name": "AI weekly plan – Fri 08:00, or the next pipeline run if missed (Sonnet medium)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "plan-node-2",
+      "name": "Run manually",
+      "notesInFlow": true,
+      "notes": "Test from the editor",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "plan-node-3",
+      "name": "Gate: plan due?",
+      "notesInFlow": true,
+      "notes": "SQL, no AI",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "-- One row always. should_run: this week's plan is missing, Thursday's intake ran (or the slot is >24h old),\n-- the rest of the AI backlog is empty (or >24h old), a resume exists, and no failed try in the last 3h.\nSELECT s.week_start, s.slot,\n  (NOT s.done\n   AND EXISTS (SELECT 1 FROM current_resume)\n   AND (now() > s.slot + interval '24 hours' OR (\n        EXISTS (SELECT 1 FROM automation_runs WHERE task = 'job_intake' AND status = 'success' AND started_at >= s.slot - interval '16 hours')\n        AND (SELECT coalesce(sum(pending), 0) FROM ai_backlog WHERE task <> 'weekly_plan') = 0))\n   AND coalesce((SELECT max(started_at) FROM automation_runs WHERE task = 'weekly_plan' AND status = 'failed'), '-infinity') < now() - interval '3 hours'\n  ) AS should_run\nFROM weekly_plan_slot s;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "plan-node-4",
+      "name": "Due (or run manually)?",
+      "notesInFlow": true,
+      "notes": "Manual / website = regenerate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "due",
+              "leftValue": "={{ $json.should_run }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "manual",
+              "leftValue": "={{ $('Run manually').isExecuted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "webhook",
+              "leftValue": "={{ $('Webhook: run now (website)').isExecuted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "plan-node-5",
+      "name": "Get ranked candidates + resume",
+      "notesInFlow": true,
+      "notes": "Top 10 skills + history",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT json_build_object(\n  'week_start', (SELECT week_start FROM weekly_plan_slot),\n  'profile', (SELECT profile FROM current_resume),\n  'resume_skills', (SELECT json_agg(json_build_object('name', k.name, 'level', rs.level) ORDER BY rs.level DESC, k.name)\n                    FROM resume_skills rs JOIN skills k ON k.id = rs.skill_id WHERE rs.resume_id = (SELECT id FROM current_resume)),\n  'candidates', (SELECT json_agg(x) FROM (\n      SELECT id::text AS id, name, kind, status, score, demand, companies_all, companies_relevant, gap, ease, ease_note,\n             ai_workflow_relevance, recently_planned\n      FROM skill_priorities ORDER BY score DESC LIMIT 10) x),\n  'previous_plans', (SELECT coalesce(json_agg(json_build_object(\n        'week_start', w.week_start,\n        'skills', (SELECT json_agg(json_build_object('skill_id', ps.skill_id::text, 'name', k.name, 'why', ps.why,\n                                                     'weekly_goal', ps.weekly_goal) ORDER BY ps.rank)\n                   FROM weekly_plan_skills ps JOIN skills k ON k.id = ps.skill_id WHERE ps.plan_id = w.id),\n        'quest_title', pq.title, 'coding_quest', cq.title, 'coding_language', cq.language,\n        'coding_concepts', (SELECT json_agg(i.text ORDER BY i.position) FROM plan_items i\n                            WHERE i.quest_id = cq.id AND i.item_type = 'concept')) ORDER BY w.week_start DESC), '[]'::json)\n     FROM (SELECT * FROM weekly_plans ORDER BY week_start DESC LIMIT 2) w\n     LEFT JOIN plan_quests pq ON pq.plan_id = w.id AND pq.kind = 'project'\n     LEFT JOIN plan_quests cq ON cq.plan_id = w.id AND cq.kind = 'coding'),\n  'languages', (SELECT coalesce(json_agg(l), '[]'::json) FROM language_demand l),\n  'already_learned', (SELECT coalesce(json_agg(json_build_object('kind', l.kind, 'skill', k.name, 'title', l.title, 'url', l.url,\n                                                                 'done', l.done_at::date) ORDER BY l.done_at DESC), '[]'::json)\n                      FROM (SELECT * FROM learning_log ORDER BY done_at DESC LIMIT 60) l LEFT JOIN skills k ON k.id = l.skill_id)\n)::text AS input;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "plan-node-6",
+      "name": "Build one batch prompt",
+      "notesInFlow": true,
+      "notes": "Needs ≥ 3 candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const raw = $input.first().json.input;\nconst input = typeof raw === 'string' ? JSON.parse(raw) : raw;\nif (!input.candidates || input.candidates.length < 3) throw new Error('fewer than 3 candidate skills - nothing to plan');\nreturn [{ json: { prompt: 'Write the plan for this input:\\n' + JSON.stringify(input, null, 1), week_start: input.week_start, candidates: input.candidates } }];"
+      }
+    },
+    {
+      "id": "plan-node-7",
+      "name": "Prompt to file",
+      "notesInFlow": true,
+      "notes": "Text → file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "prompt",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "prompt.txt",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "plan-node-8",
+      "name": "Write prompt to /files/.ai",
+      "notesInFlow": true,
+      "notes": "Temp file, deleted after",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/plan-{{ $execution.id }}.txt",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "plan-node-9",
+      "name": "claude -p (Sonnet, medium effort)",
+      "notesInFlow": true,
+      "notes": "Then link check + YouTube",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueRegularOutput",
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "executeOnce": true,
+        "command": "=mkdir -p /files/.ai && cd /files/.ai && F=plan-{{ $execution.id }} && timeout 900 claude -p --model sonnet --effort medium --output-format json --no-session-persistence --tools \"\" --system-prompt \"$(cat /prompts/weekly-plan.system.md)\" --json-schema \"$(cat /prompts/weekly-plan.schema.json)\" < $F.txt > $F.out 2> $F.err; rc=$?; node /prompts/check-reading-urls.js < $F.out | node /prompts/finish-plan.js $F.txt; echo \"rc=$rc $(head -c 600 $F.err)\" >&2; rm -f $F.txt $F.out $F.err; exit 0"
+      }
+    },
+    {
+      "id": "plan-node-10",
+      "name": "Parse result",
+      "notesInFlow": true,
+      "notes": "Valid JSON for every item?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// claude JSON → structured output. Anything unexpected = failed run; nothing is saved, work stays pending.\nconst ex = $input.first().json;\nlet ok = false, error = null, data = null, usage = null;\ntry {\n  if (ex.error) throw new Error(typeof ex.error === 'string' ? ex.error : (ex.error.message || JSON.stringify(ex.error)));\n  if (!ex.stdout || !ex.stdout.trim()) throw new Error('empty output from claude');\n  const r = JSON.parse(ex.stdout);\n  usage = { duration_ms: r.duration_ms, output_tokens: r.usage?.output_tokens, models: Object.keys(r.modelUsage || {}) };\n  if (r.is_error) throw new Error(String(r.result || r.subtype || 'claude reported an error'));\n  data = r.structured_output;\n  if (!data) throw new Error('no structured_output in claude output');\n  if (!Array.isArray(data.top_skills) || data.top_skills.length !== 3) throw new Error('plan needs exactly 3 top skills');\n  if (!data.quest || !Array.isArray(data.quest.steps) || !data.quest.steps.length) throw new Error('plan has no quest steps');\n  if (!Array.isArray(data.reading)) throw new Error('plan has no reading list');\n  if (!data.coding_quest || !Array.isArray(data.coding_quest.acceptance_criteria) || !data.coding_quest.acceptance_criteria.length) throw new Error('plan has no coding quest');\n  ok = true;\n} catch (e) {\n  error = String(e.message || e).slice(0, 1000) + (ex.stderr ? ' | ' + String(ex.stderr).slice(0, 600) : '');\n}\nconst limit_hit = !ok && /limit|usage|quota|rate.?limit|429|resets?/i.test(error || '');\nreturn [{ json: { ok, error, limit_hit, data, usage } }];"
+      }
+    },
+    {
+      "id": "plan-node-11",
+      "name": "AI call OK?",
+      "notesInFlow": true,
+      "notes": "true → save / false → log failure",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "plan-node-12",
+      "name": "Store raw AI result",
+      "notesInFlow": true,
+      "notes": "Table ai_results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2200,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "ai_results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "weekly_plan",
+            "payload": "={{ JSON.stringify({ week_start: $('Build one batch prompt').first().json.week_start, model: 'sonnet/medium', candidates: $('Build one batch prompt').first().json.candidates, plan: $json.data }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "plan-node-13",
+      "name": "Save the plan",
+      "notesInFlow": true,
+      "notes": "apply_ai_results() → plan tables",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2420,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT apply_ai_results() AS applied, (SELECT apply_error FROM ai_results ORDER BY id DESC LIMIT 1) AS apply_error;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "plan-node-14",
+      "name": "Log: success",
+      "notesInFlow": true,
+      "notes": "automation_runs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2640,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "weekly_plan",
+            "status": "={{ $json.apply_error ? \"failed\" : \"success\" }}",
+            "items": "={{ 1 }}",
+            "error": "={{ $json.apply_error || \"\" }}",
+            "details": "={{ JSON.stringify({ week_start: $('Build one batch prompt').first().json.week_start, reading: $('Parse result').first().json.data.reading.length, dropped_reading: ($('Parse result').first().json.data.dropped_reading || []).length, usage: $('Parse result').first().json.usage }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "plan-node-15",
+      "name": "Log: failed (retried later)",
+      "notesInFlow": true,
+      "notes": "Retried after 3 h",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2200,
+        480
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "weekly_plan",
+            "status": "failed",
+            "items": 0,
+            "error": "={{ $json.error }}",
+            "details": "={{ JSON.stringify({ limit_hit: $json.limit_hit }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "weekly_plan-run-now",
+      "name": "Webhook: run now (website)",
+      "webhookId": "career-run-weekly_plan",
+      "notesInFlow": true,
+      "notes": "Website \"Run now\" button",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        500
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/run/weekly-plan",
+        "responseMode": "lastNode",
+        "responseData": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "weekly_plan-called",
+      "name": "Called by pipeline",
+      "notesInFlow": true,
+      "notes": "Normal way in",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "weekly-plan-friday",
+      "name": "Friday 08:00",
+      "notesInFlow": true,
+      "notes": "Weekly slot",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -40,
+        -100
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "weekly-plan-not-due",
+      "name": "Not due – nothing to do",
+      "notesInFlow": true,
+      "notes": "Lets the pipeline continue",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        440,
+        420
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "plan-notice",
+      "name": "Run: Discord notices",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        2900,
+        100
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "tk1jeqSKecH3vQLh"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -392
+      ],
+      "parameters": {
+        "content": "### ① Start\nThree ways in, same steps after:\n• **Called by pipeline** – the normal way (Sun–Thu 10:30 & 16:00)\n• **Run manually** – test button in this editor\n• **Webhook** – \"Run now\" button on the website\n• **Friday 08:00** – its own schedule",
+        "width": 240,
+        "height": 1062,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        55
+      ],
+      "parameters": {
+        "content": "### ② Is a plan due?\nDue = no plan for this week yet, the week's jobs are processed and no failure in the last 3 h. Manual / website run = **regenerate** (replaces this week's plan).",
+        "width": 400,
+        "height": 535,
+        "color": 2
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        620,
+        -3
+      ],
+      "parameters": {
+        "content": "### ③ Input\nTop 10 of `skill_priorities`, `language_demand`, resume, last 2 plans, already learned.",
+        "width": 400,
+        "height": 273,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1060,
+        97
+      ],
+      "parameters": {
+        "content": "### ④ Ask Claude, then add links\n`claude -p` (Sonnet, medium) with `/prompts/weekly-plan.*`, then `check-reading-urls.js` (drops dead links) and `finish-plan.js` (drops learned material, adds YouTube videos).",
+        "width": 1060,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        -24
+      ],
+      "parameters": {
+        "content": "### ⑤ Save + post to Discord\n`apply_weekly_plan()` spreads the answer into `weekly_plans`, `weekly_plan_skills`, `plan_quests` and `plan_items` (one row per step, criterion, reading, video). Shows on the website \"This week\" page. Then **Discord notices** posts the plan (top 3 skills, quests, readings, videos) to Discord.",
+        "width": 880,
+        "height": 294,
+        "color": 4
+      }
+    },
+    {
+      "id": "sec-5",
+      "name": "Section 6",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        335
+      ],
+      "parameters": {
+        "content": "### ⑥ Failed\nOnly a `failed` row is saved. The plan is tried again after 3 h, on the next pipeline run.",
+        "width": 240,
+        "height": 315,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -587
+      ],
+      "parameters": {
+        "content": "## AI weekly plan (Sonnet, medium effort)\nOnce a week: **top 3 skills**, **one hands-on quest** (with AI tools – most of the week), a short **coding quest** (~50–100 lines, LeetCode-style, written **by hand, no AI**, in a language jobs ask for; the quest uses it as a module the AI may not edit), 2–4 readings and YouTube videos. Input = the 10 best-ranked skills, languages in demand, your resume, the last 2 plans and what you already marked as learned (so nothing repeats).\nAfter Claude: reading links are checked (dead ones dropped) and videos are found with the YouTube Data API (free key).",
+        "width": 1100,
+        "height": 155,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Gate: plan due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get ranked candidates + resume": {
+      "main": [
+        [
+          {
+            "node": "Build one batch prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build one batch prompt": {
+      "main": [
+        [
+          {
+            "node": "Prompt to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt to file": {
+      "main": [
+        [
+          {
+            "node": "Write prompt to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write prompt to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "claude -p (Sonnet, medium effort)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "claude -p (Sonnet, medium effort)": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "AI call OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store raw AI result": {
+      "main": [
+        [
+          {
+            "node": "Save the plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save the plan": {
+      "main": [
+        [
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gate: plan due?": {
+      "main": [
+        [
+          {
+            "node": "Due (or run manually)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Due (or run manually)?": {
+      "main": [
+        [
+          {
+            "node": "Get ranked candidates + resume",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not due – nothing to do",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI call OK?": {
+      "main": [
+        [
+          {
+            "node": "Store raw AI result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (retried later)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: run now (website)": {
+      "main": [
+        [
+          {
+            "node": "Gate: plan due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Gate: plan due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Friday 08:00": {
+      "main": [
+        [
+          {
+            "node": "Gate: plan due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log: success": {
+      "main": [
+        [
+          {
+            "node": "Run: Discord notices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

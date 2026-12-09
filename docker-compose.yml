@@ -1,0 +1,126 @@
+# Local n8n + Postgres for the skill-gap / job-tracker project
+# First install: see README.md (setup.ps1 / setup.sh)
+# Start:  docker compose up -d
+# Stop:   docker compose down        (data is kept in the named volumes)
+# Logs:   docker compose logs -f n8n
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: n8n                      # n8n's own internal database
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      # runs once, on first start only: creates the "career" database for the project data
+      - ./init-career-db.sql:/docker-entrypoint-initdb.d/01-init-career-db.sql:ro
+      - ./sql:/sql:ro                       # schema scripts, applied by setup.ps1 / setup.sh
+      - ./tools/setup:/setup:ro             # container-side setup scripts
+    ports:
+      # 5433 on Windows -> 5432 in the container (avoids clashing with any local Postgres).
+      # Lets you open the DB from Windows with DBeaver / pgAdmin. Only reachable from this PC.
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d n8n"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  n8n:
+    # custom image = official n8n 3.4.2 + Claude Code CLI (see Dockerfile.n8n)
+    # rebuild after changing versions:  docker compose build n8n && docker compose up -d
+    build:
+      context: .
+      dockerfile: Dockerfile.n8n
+    image: career-n8n:3.4.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"   # only reachable from this PC, not from your network
+    environment:
+      # --- database ---
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: ${POSTGRES_USER}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      # --- security ---
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}   # empty = n8n makes one in the n8n_data volume; once set, never change it
+      # --- local access ---
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      # --- time ---
+      GENERIC_TIMEZONE: Asia/Jerusalem            # used by Schedule triggers
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}          # weekly plan videos (prompts/finish-plan.js); free YouTube Data API key
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}  # Mon/Wed plan reminders (prompts/discord-remind.js)
+      TZ: Asia/Jerusalem
+      # --- features we need later ---
+      NODES_EXCLUDE: "[]"                         # re-enables Execute Command (off by default since 2.0) for claude -p
+      N8N_RESTRICT_FILE_ACCESS_TO: /files         # file nodes may read/write only the ./files folder (resumes etc.)
+      # --- housekeeping ---
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: 336                # keep run history for 14 days
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      # --- Claude Code CLI (claude -p) ---
+      CLAUDE_CONFIG_DIR: /home/node/.claude       # login + settings live here (claude_config volume)
+      DISABLE_AUTOUPDATER: "1"                    # version is pinned in Dockerfile.n8n; upgrade by rebuilding
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./files:/files                            # shared folder: put your resume here
+      - claude_config:/home/node/.claude          # Claude login survives rebuilds/restarts
+      - ./prompts:/prompts:ro                     # versioned LLM prompts + JSON schemas used by claude -p
+      - ./workflows:/workflows:ro                 # workflow exports, imported by setup.ps1 / setup.sh
+      - ./tools/setup:/setup:ro                   # container-side setup script
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backup:
+    # daily database backups (career + n8n) into ./backups – see tools/backup/backup.sh, README "Backups"
+    image: postgres:16-alpine                     # same image as the database → matching pg_dump version
+    restart: unless-stopped
+    entrypoint: ["sh", "/backup/backup.sh"]
+    environment:
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      TZ: Asia/Jerusalem
+    volumes:
+      - ./backups:/backups                        # git-ignored; copy it somewhere else (cloud drive, USB) now and then
+      - ./tools/backup:/backup:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    # our own website (React + Node/TypeScript), see web/ and docs/website-plan.md
+    # rebuild after code changes:  docker compose build web && docker compose up -d web
+    build:
+      context: ./web
+    image: career-web:dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"   # http://localhost:3000 – only reachable from this PC, no login
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: career
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      N8N_WEBHOOK_BASE: http://n8n:5678/webhook   # fetch-job + "run now" webhooks
+      FILES_DIR: /files                           # resume upload target
+      TZ: Asia/Jerusalem
+    volumes:
+      - ./files:/files                            # resume upload; same folder n8n sees
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  db_data:
+  n8n_data:
+  claude_config:

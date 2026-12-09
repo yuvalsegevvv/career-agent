@@ -1,0 +1,193 @@
+{
+  "id": "FrUdJNcAIAn4Al7S",
+  "name": "Job alert emails (IMAP) – store LinkedIn / Indeed / Drushim / AllJobs alerts",
+  "active": true,
+  "nodes": [
+    {
+      "id": "alert-imap",
+      "name": "New email in the alert mailbox",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "nothing",
+        "format": "simple",
+        "downloadAttachments": false,
+        "options": {
+          "customEmailConfig": "[\"ALL\"]",
+          "trackLastMessageId": true
+        }
+      },
+      "credentials": {
+        "imap": {
+          "id": "ImapJobAlerts001",
+          "name": "Job-alert mailbox (IMAP)"
+        }
+      }
+    },
+    {
+      "id": "alert-keep",
+      "name": "Keep job-site alerts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// Only emails sent by the four job sites are kept (sign-up mails etc. from other senders are ignored).\n// Message-ID is the dedupe key; the body is stored as received – links are read later, never opened.\nconst SITES = { linkedin: 'linkedin.com', indeed: 'indeed.com', drushim: 'drushim.co.il', alljobs: 'alljobs.co.il' };\nconst out = [];\nfor (const { json: m } of $input.all()) {\n  const from = String(m.from || '');\n  const addr = (from.match(/<([^>]+)>/) || [, from])[1].trim().toLowerCase();\n  const domain = addr.split('@')[1] || '';\n  const site = Object.keys(SITES).find(s => domain === SITES[s] || domain.endsWith('.' + SITES[s]));\n  if (!site) continue;\n  const mid = String((m.metadata || {})['message-id'] || '').trim() || ('no-id:' + addr + ':' + m.date + ':' + m.subject);\n  const d = new Date(m.date);\n  out.push({ json: { message_id: mid.slice(0, 500), site, sender: addr, subject: String(m.subject || '').slice(0, 500),\n                     received_at: isNaN(d) ? new Date().toISOString() : d.toISOString(),\n                     body_html: m.textHtml || null, body_text: m.textPlain || null } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "alert-store",
+      "name": "Store alert emails",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        200
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "alert_emails"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "skipOnConflict": true
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "alert-log",
+      "name": "Log: stored",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        780,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "=INSERT INTO automation_runs (task, status, items, details)\nVALUES ('alert_email', 'success', {{ $('Keep job-site alerts').all().length }},\n        jsonb_build_object('sites', '{{ [...new Set($('Keep job-site alerts').all().map(i => i.json.site))].join(',') }}'));"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        76
+      ],
+      "parameters": {
+        "content": "### ① New email\nIMAP trigger on INBOX. Read-only: emails are not moved, deleted or marked.",
+        "width": 240,
+        "height": 294,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        97
+      ],
+      "parameters": {
+        "content": "### ② Keep + store\nSender domain decides the site; other senders are ignored. Row in `alert_emails`, logged as `alert_email` (Status page).",
+        "width": 700,
+        "height": 273,
+        "color": 4
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -161
+      ],
+      "parameters": {
+        "content": "## Job alert emails – LinkedIn / Indeed / Drushim / AllJobs (no AI)\nThose sites forbid scraping, so they are **never fetched**. Instead a **dedicated mailbox** (not your personal email) is subscribed to their own job alerts, and this workflow reads it over IMAP (like Make's \"Watch emails\"). It reacts to new mail right away and catches up on mail that arrived while n8n was off.\nOnly emails **from the four sites** are kept, stored as they are in `alert_emails` (Message-ID = no duplicates). The jobs are taken out later by the pipeline step *AI: jobs from alert emails*. Inactive until `ALERT_IMAP_USER` / `ALERT_IMAP_PASSWORD` are in `.env` and setup was re-run.",
+        "width": 960,
+        "height": 197,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "New email in the alert mailbox": {
+      "main": [
+        [
+          {
+            "node": "Keep job-site alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep job-site alerts": {
+      "main": [
+        [
+          {
+            "node": "Store alert emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store alert emails": {
+      "main": [
+        [
+          {
+            "node": "Log: stored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

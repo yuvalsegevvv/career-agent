@@ -1,0 +1,741 @@
+{
+  "id": "fSUhhG7GEbvXMZhw",
+  "name": "AI skill ease – unrated skills (Haiku low)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "ease-node-2",
+      "name": "Run manually",
+      "notesInFlow": true,
+      "notes": "Test from the editor",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "ease-node-3",
+      "name": "Get backlog (skills without ease)",
+      "notesInFlow": true,
+      "notes": "Max 150 per run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "-- candidate skills not rated yet, or rated against an older resume (no resume yet → nothing to do)\nSELECT c.id, c.name, c.category, c.kind\nFROM skill_candidates c LEFT JOIN skill_assessment a ON a.skill_id = c.id\nWHERE (a.skill_id IS NULL OR a.resume_id IS DISTINCT FROM (SELECT id FROM current_resume))\n  AND EXISTS (SELECT 1 FROM current_resume)\nORDER BY c.companies_all DESC, c.id\nLIMIT 150;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "ease-node-4",
+      "name": "Get resume",
+      "notesInFlow": true,
+      "notes": "Profile + your skills",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT r.id, r.profile,\n       (SELECT json_agg(json_build_object('name', k.name, 'level', rs.level) ORDER BY rs.level DESC, k.name)\n        FROM resume_skills rs JOIN skills k ON k.id = rs.skill_id WHERE rs.resume_id = r.id) AS skills\nFROM current_resume r;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "ease-node-5",
+      "name": "Build one batch prompt",
+      "notesInFlow": true,
+      "notes": "Resume + skill list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const skills = $('Get backlog (skills without ease)').all().map(i => i.json);\nconst r = $('Get resume').first().json;\nconst prompt = 'PROFILE: ' + JSON.stringify(r.profile) + '\\n\\nRESUME SKILLS (name: level): ' + (r.skills || []).map(s => s.name + ': ' + s.level).join('; ') +\n  '\\n\\nRate these ' + skills.length + ' skills. Return one result per id.\\n' + skills.map(s => s.id + ' | ' + s.name + ' | ' + s.category + ' | ' + s.kind).join('\\n');\nreturn [{ json: { prompt, ids: skills.map(s => String(s.id)), resume_id: r.id } }];"
+      }
+    },
+    {
+      "id": "ease-node-6",
+      "name": "Prompt to file",
+      "notesInFlow": true,
+      "notes": "Text → file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "prompt",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "prompt.txt",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "ease-node-7",
+      "name": "Write prompt to /files/.ai",
+      "notesInFlow": true,
+      "notes": "Temp file, deleted after",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/ease-{{ $execution.id }}.txt",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "ease-node-8",
+      "name": "claude -p (Haiku, low effort)",
+      "notesInFlow": true,
+      "notes": "Prompt: /prompts/skill-ease.*",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueRegularOutput",
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "executeOnce": true,
+        "command": "=mkdir -p /files/.ai && cd /files/.ai && F=ease-{{ $execution.id }} && timeout 900 claude -p --model haiku --effort low --output-format json --no-session-persistence --tools \"\" --system-prompt \"$(cat /prompts/skill-ease.system.md)\" --json-schema \"$(cat /prompts/skill-ease.schema.json)\" < $F.txt > $F.out 2> $F.err; rc=$?; cat $F.out; echo \"rc=$rc $(head -c 600 $F.err)\" >&2; rm -f $F.txt $F.out $F.err; exit 0"
+      }
+    },
+    {
+      "id": "ease-node-9",
+      "name": "Parse result",
+      "notesInFlow": true,
+      "notes": "Valid JSON for every item?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// claude JSON → structured output. Anything unexpected = failed run; nothing is saved, work stays pending.\nconst ex = $input.first().json;\nlet ok = false, error = null, data = null, usage = null;\ntry {\n  if (ex.error) throw new Error(typeof ex.error === 'string' ? ex.error : (ex.error.message || JSON.stringify(ex.error)));\n  if (!ex.stdout || !ex.stdout.trim()) throw new Error('empty output from claude');\n  const r = JSON.parse(ex.stdout);\n  usage = { duration_ms: r.duration_ms, output_tokens: r.usage?.output_tokens, models: Object.keys(r.modelUsage || {}) };\n  if (r.is_error) throw new Error(String(r.result || r.subtype || 'claude reported an error'));\n  data = r.structured_output;\n  if (!data) throw new Error('no structured_output in claude output');\n  const wanted = new Set($('Build one batch prompt').first().json.ids);\n  if (!Array.isArray(data.results)) throw new Error('no results array');\n  data.results = data.results.filter(x => wanted.has(String(x.id)) && Number.isInteger(x.ease));\n  if (!data.results.length) throw new Error('no usable ease ratings for the requested skills');\n  ok = true;\n} catch (e) {\n  error = String(e.message || e).slice(0, 1000) + (ex.stderr ? ' | ' + String(ex.stderr).slice(0, 600) : '');\n}\nconst limit_hit = !ok && /limit|usage|quota|rate.?limit|429|resets?/i.test(error || '');\nreturn [{ json: { ok, error, limit_hit, data, usage } }];"
+      }
+    },
+    {
+      "id": "ease-node-10",
+      "name": "AI call OK?",
+      "notesInFlow": true,
+      "notes": "true → save / false → log failure",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ease-node-11",
+      "name": "Store raw AI result",
+      "notesInFlow": true,
+      "notes": "Table ai_results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "ai_results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "skill_ease",
+            "payload": "={{ JSON.stringify({ resume_id: $('Build one batch prompt').first().json.resume_id, model: 'haiku/low', results: $json.data.results }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "ease-node-12",
+      "name": "Save ease ratings",
+      "notesInFlow": true,
+      "notes": "apply_ai_results() → skill_assessment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2200,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT apply_ai_results() AS applied, (SELECT apply_error FROM ai_results ORDER BY id DESC LIMIT 1) AS apply_error;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "ease-node-13",
+      "name": "Log: success",
+      "notesInFlow": true,
+      "notes": "automation_runs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2420,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "skill_ease",
+            "status": "={{ $json.apply_error ? \"failed\" : \"success\" }}",
+            "items": "={{ $('Parse result').first().json.data.results.length }}",
+            "error": "={{ $json.apply_error || \"\" }}",
+            "details": "={{ JSON.stringify({ requested: $('Build one batch prompt').first().json.ids.length, usage: $('Parse result').first().json.usage }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "ease-node-14",
+      "name": "Log: failed (stays in backlog)",
+      "notesInFlow": true,
+      "notes": "Retried next run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        1980,
+        480
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "skill_ease",
+            "status": "failed",
+            "items": 0,
+            "error": "={{ $json.error }}",
+            "details": "={{ JSON.stringify({ limit_hit: $json.limit_hit }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "skill_ease-run-now",
+      "name": "Webhook: run now (website)",
+      "webhookId": "career-run-skill_ease",
+      "notesInFlow": true,
+      "notes": "Website \"Run now\" button",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        500
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/run/skill-ease",
+        "responseMode": "lastNode",
+        "responseData": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "skill_ease-called",
+      "name": "Called by pipeline",
+      "notesInFlow": true,
+      "notes": "Normal way in",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -150
+      ],
+      "parameters": {
+        "content": "### ① Start\nThree ways in, same steps after:\n• **Called by pipeline** – the normal way (Sun–Thu 10:30 & 16:00)\n• **Run manually** – test button in this editor\n• **Webhook** – \"Run now\" button on the website",
+        "width": 240,
+        "height": 820,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        97
+      ],
+      "parameters": {
+        "content": "### ② Waiting work\nCandidate skills with no rating for the current resume (max 150) + your resume profile.",
+        "width": 620,
+        "height": 273,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        97
+      ],
+      "parameters": {
+        "content": "### ③ Ask Claude (one call for the whole batch)\nPrompt is written to a temp file in `/files/.ai`, then `claude -p` (Haiku, low effort, Pro subscription – no API key) runs with the system prompt + JSON schema from `/prompts/skill-ease.*`. **Parse result** checks the answer.",
+        "width": 1060,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        -24
+      ],
+      "parameters": {
+        "content": "### ④ Save\nThe raw answer goes to `ai_results`, then `apply_ai_results()` (SQL) writes `skill_assessment` (ease 1–5 + reason). A `success` row in `automation_runs` shows up on the website Status page.",
+        "width": 620,
+        "height": 294,
+        "color": 4
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        272
+      ],
+      "parameters": {
+        "content": "### ⑤ Failed (usage limit, bad JSON, timeout…)\nNothing is saved except a `failed` row in `automation_runs` (error text). The work is still waiting, so the next pipeline run simply tries again – nothing gets lost.",
+        "width": 240,
+        "height": 378,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -303
+      ],
+      "parameters": {
+        "content": "## AI skill ease (Haiku, low effort)\nFor each skill that jobs ask for and you don't have strongly: **how easy is it for you to learn (1–5)**, given your resume. Part of the ranking: demand × gap × ease × AI-workflow bonus. A new resume → every skill is rated again.",
+        "width": 1100,
+        "height": 113,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (skills without ease)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get backlog (skills without ease)": {
+      "main": [
+        [
+          {
+            "node": "Get resume",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get resume": {
+      "main": [
+        [
+          {
+            "node": "Build one batch prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build one batch prompt": {
+      "main": [
+        [
+          {
+            "node": "Prompt to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt to file": {
+      "main": [
+        [
+          {
+            "node": "Write prompt to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write prompt to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "claude -p (Haiku, low effort)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "claude -p (Haiku, low effort)": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "AI call OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store raw AI result": {
+      "main": [
+        [
+          {
+            "node": "Save ease ratings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save ease ratings": {
+      "main": [
+        [
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI call OK?": {
+      "main": [
+        [
+          {
+            "node": "Store raw AI result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (stays in backlog)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: run now (website)": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (skills without ease)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (skills without ease)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

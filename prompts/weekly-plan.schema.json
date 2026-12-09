@@ -1,0 +1,240 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "top_skills",
+    "quest",
+    "coding_quest",
+    "reading",
+    "video_searches"
+  ],
+  "properties": {
+    "top_skills": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skill_id",
+          "name",
+          "why",
+          "weekly_goal"
+        ],
+        "properties": {
+          "skill_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "weekly_goal": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "quest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "summary",
+        "deliverable",
+        "steps",
+        "acceptance_criteria",
+        "estimated_hours",
+        "skill_ids",
+        "ai_workflow_angle"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "deliverable": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimated_hours": {
+          "type": "number"
+        },
+        "skill_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ai_workflow_angle": {
+          "type": "string"
+        }
+      }
+    },
+    "coding_quest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "language",
+        "why_language",
+        "problem",
+        "function_signature",
+        "examples",
+        "constraints",
+        "concepts",
+        "file_name",
+        "target_lines",
+        "estimated_minutes",
+        "integration",
+        "acceptance_criteria"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "why_language": {
+          "type": "string"
+        },
+        "problem": {
+          "type": "string"
+        },
+        "function_signature": {
+          "type": "string"
+        },
+        "examples": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input",
+              "output"
+            ],
+            "properties": {
+              "input": {
+                "type": "string"
+              },
+              "output": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "concepts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "type": "string"
+          }
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "target_lines": {
+          "type": "integer"
+        },
+        "estimated_minutes": {
+          "type": "integer"
+        },
+        "integration": {
+          "type": "string"
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 5,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "reading": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "url",
+          "skill_id",
+          "why",
+          "minutes"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "skill_id": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "video_searches": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skill_id",
+          "query",
+          "why"
+        ],
+        "properties": {
+          "skill_id": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

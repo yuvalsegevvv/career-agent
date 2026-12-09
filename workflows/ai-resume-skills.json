@@ -1,0 +1,852 @@
+{
+  "id": "ukyhRn9f9R994xfq",
+  "name": "AI resume skills – only a new/changed resume calls Claude (Haiku low)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "resume-node-2",
+      "name": "Run manually",
+      "notesInFlow": true,
+      "notes": "Test from the editor",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "resume-node-3",
+      "name": "Read resume PDFs",
+      "notesInFlow": true,
+      "notes": "/files/*.pdf (one resume)",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/files/*.pdf",
+        "options": {}
+      }
+    },
+    {
+      "id": "resume-node-4",
+      "name": "PDF to text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {
+          "joinPages": true
+        }
+      }
+    },
+    {
+      "id": "resume-node-5",
+      "name": "Hash text",
+      "notesInFlow": true,
+      "notes": "Detects a changed resume",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Detect a new/changed resume by hashing its text (two 32-bit FNV-1a variants + length; no crypto module needed).\nconst text = ($json.text || '').trim();\nconst fnv = (s, seed) => { let h = seed >>> 0; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h.toString(16).padStart(8, '0'); };\nconst file_name = $('Read resume PDFs').item.binary?.data?.fileName || 'resume.pdf';\nreturn { json: { file_name, file_hash: fnv(text, 2166136261) + fnv(text, 33554467) + '-' + text.length, text } };"
+      }
+    },
+    {
+      "id": "resume-node-6",
+      "name": "Already processed?",
+      "notesInFlow": true,
+      "notes": "Same hash in table resume?",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "=SELECT (SELECT count(*) FROM resume WHERE file_hash = '{{ $json.file_hash.replace(/[^0-9a-f-]/g, '') }}')::int AS done;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "resume-node-7",
+      "name": "Keep one new resume",
+      "notesInFlow": true,
+      "notes": "Nothing new → stop",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Nothing new → no output → workflow stops (no Claude call). One resume per run.\nconst h = $('Hash text').all();\nconst fresh = $input.all().map((x, i) => (x.json.done === 0 && h[i].json.text.length > 200) ? h[i] : null).filter(Boolean);\nreturn fresh.slice(0, 1);"
+      }
+    },
+    {
+      "id": "resume-node-8",
+      "name": "Get known skill names",
+      "notesInFlow": true,
+      "notes": "Keeps skill names consistent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT name FROM skills ORDER BY lower(name);",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "resume-node-9",
+      "name": "Build one batch prompt",
+      "notesInFlow": true,
+      "notes": "Known skills + resume text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $('Keep one new resume').first().json;\nconst names = $('Get known skill names').all().map(i => i.json.name).filter(Boolean);\nconst prompt = 'KNOWN SKILLS: ' + (names.join(', ') || '(none yet)') + '\\n\\nRESUME (' + r.file_name + '):\\n' + r.text;\nreturn [{ json: { prompt, file_name: r.file_name, file_hash: r.file_hash, text: r.text } }];"
+      }
+    },
+    {
+      "id": "resume-node-10",
+      "name": "Prompt to file",
+      "notesInFlow": true,
+      "notes": "Text → file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "prompt",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "prompt.txt",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "resume-node-11",
+      "name": "Write prompt to /files/.ai",
+      "notesInFlow": true,
+      "notes": "Temp file, deleted after",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/resume-{{ $execution.id }}.txt",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "resume-node-12",
+      "name": "claude -p (Haiku, low effort)",
+      "notesInFlow": true,
+      "notes": "Prompt: /prompts/resume-skills.*",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueRegularOutput",
+      "position": [
+        2200,
+        200
+      ],
+      "parameters": {
+        "executeOnce": true,
+        "command": "=mkdir -p /files/.ai && cd /files/.ai && F=resume-{{ $execution.id }} && timeout 900 claude -p --model haiku --effort low --output-format json --no-session-persistence --tools \"\" --system-prompt \"$(cat /prompts/resume-skills.system.md /prompts/skills-common.md)\" --json-schema \"$(cat /prompts/resume-skills.schema.json)\" < $F.txt > $F.out 2> $F.err; rc=$?; cat $F.out; echo \"rc=$rc $(head -c 600 $F.err)\" >&2; rm -f $F.txt $F.out $F.err; exit 0"
+      }
+    },
+    {
+      "id": "resume-node-13",
+      "name": "Parse result",
+      "notesInFlow": true,
+      "notes": "Valid JSON for every item?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// claude JSON → structured output. Anything unexpected = failed run; nothing is saved, work stays pending.\nconst ex = $input.first().json;\nlet ok = false, error = null, data = null, usage = null;\ntry {\n  if (ex.error) throw new Error(typeof ex.error === 'string' ? ex.error : (ex.error.message || JSON.stringify(ex.error)));\n  if (!ex.stdout || !ex.stdout.trim()) throw new Error('empty output from claude');\n  const r = JSON.parse(ex.stdout);\n  usage = { duration_ms: r.duration_ms, output_tokens: r.usage?.output_tokens, models: Object.keys(r.modelUsage || {}) };\n  if (r.is_error) throw new Error(String(r.result || r.subtype || 'claude reported an error'));\n  data = r.structured_output;\n  if (!data) throw new Error('no structured_output in claude output');\n  if (!Array.isArray(data.skills) || !data.skills.length || !data.profile) throw new Error('resume result has no skills/profile');\n  ok = true;\n} catch (e) {\n  error = String(e.message || e).slice(0, 1000) + (ex.stderr ? ' | ' + String(ex.stderr).slice(0, 600) : '');\n}\nconst limit_hit = !ok && /limit|usage|quota|rate.?limit|429|resets?/i.test(error || '');\nreturn [{ json: { ok, error, limit_hit, data, usage } }];"
+      }
+    },
+    {
+      "id": "resume-node-14",
+      "name": "AI call OK?",
+      "notesInFlow": true,
+      "notes": "true → save / false → log failure",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "resume-node-15",
+      "name": "Store raw AI result",
+      "notesInFlow": true,
+      "notes": "Table ai_results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2860,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "ai_results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "resume_skills",
+            "payload": "={{ JSON.stringify({ file_name: $('Build one batch prompt').first().json.file_name, file_hash: $('Build one batch prompt').first().json.file_hash, text: $('Build one batch prompt').first().json.text, profile: $json.data.profile, skills: $json.data.skills }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "resume-node-16",
+      "name": "Apply to skills tables",
+      "notesInFlow": true,
+      "notes": "apply_ai_results()",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        3080,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT apply_ai_results() AS applied, (SELECT apply_error FROM ai_results ORDER BY id DESC LIMIT 1) AS apply_error;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "resume-node-17",
+      "name": "Log: success",
+      "notesInFlow": true,
+      "notes": "automation_runs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        3300,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "resume_skills",
+            "status": "={{ $json.apply_error ? \"failed\" : \"success\" }}",
+            "items": "={{ $('Parse result').first().json.data.skills.length }}",
+            "error": "={{ $json.apply_error || \"\" }}",
+            "details": "={{ JSON.stringify({ file: $('Build one batch prompt').first().json.file_name, usage: $('Parse result').first().json.usage }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "resume-node-18",
+      "name": "Log: failed (stays in backlog)",
+      "notesInFlow": true,
+      "notes": "Retried next run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2860,
+        480
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "resume_skills",
+            "status": "failed",
+            "items": 0,
+            "error": "={{ $json.error }}",
+            "details": "={{ JSON.stringify({ limit_hit: $json.limit_hit }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "resume_skills-run-now",
+      "name": "Webhook: run now (website)",
+      "webhookId": "career-run-resume_skills",
+      "notesInFlow": true,
+      "notes": "Website \"Run now\" button",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        500
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/run/resume-skills",
+        "responseMode": "lastNode",
+        "responseData": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "resume_skills-called",
+      "name": "Called by pipeline",
+      "notesInFlow": true,
+      "notes": "Normal way in",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -150
+      ],
+      "parameters": {
+        "content": "### ① Start\nThree ways in, same steps after:\n• **Called by pipeline** – the normal way (Sun–Thu 10:30 & 16:00)\n• **Run manually** – test button in this editor\n• **Webhook** – \"Run now\" button on the website",
+        "width": 240,
+        "height": 820,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        118
+      ],
+      "parameters": {
+        "content": "### ② New or changed resume?\nPDF → text → hash. Already processed → no output → the workflow stops here (no Claude call).",
+        "width": 1500,
+        "height": 252,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1720,
+        97
+      ],
+      "parameters": {
+        "content": "### ③ Ask Claude (one call for the whole batch)\nPrompt is written to a temp file in `/files/.ai`, then `claude -p` (Haiku, low effort, Pro subscription – no API key) runs with the system prompt + JSON schema from `/prompts/resume-skills.*`. **Parse result** checks the answer.",
+        "width": 1060,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        -24
+      ],
+      "parameters": {
+        "content": "### ④ Save\nThe raw answer goes to `ai_results`, then `apply_ai_results()` (SQL) writes `resume` + `resume_skills` + new `skills`. A `success` row in `automation_runs` shows up on the website Status page.",
+        "width": 620,
+        "height": 294,
+        "color": 4
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2820,
+        272
+      ],
+      "parameters": {
+        "content": "### ⑤ Failed (usage limit, bad JSON, timeout…)\nNothing is saved except a `failed` row in `automation_runs` (error text). The work is still waiting, so the next pipeline run simply tries again – nothing gets lost.",
+        "width": 240,
+        "height": 378,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -324
+      ],
+      "parameters": {
+        "content": "## AI resume skills (Haiku, low effort)\nReads the resume PDF in `files/` and lists your skills with a level (basic / working / strong) plus a short profile. **Calls Claude only when the resume is new or changed** (text hash) – otherwise it stops after step ②. Your skills get status `already_known` (never overrides a status you set yourself).",
+        "width": 1100,
+        "height": 134,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Read resume PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read resume PDFs": {
+      "main": [
+        [
+          {
+            "node": "PDF to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF to text": {
+      "main": [
+        [
+          {
+            "node": "Hash text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hash text": {
+      "main": [
+        [
+          {
+            "node": "Already processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already processed?": {
+      "main": [
+        [
+          {
+            "node": "Keep one new resume",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep one new resume": {
+      "main": [
+        [
+          {
+            "node": "Get known skill names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get known skill names": {
+      "main": [
+        [
+          {
+            "node": "Build one batch prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build one batch prompt": {
+      "main": [
+        [
+          {
+            "node": "Prompt to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt to file": {
+      "main": [
+        [
+          {
+            "node": "Write prompt to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write prompt to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "claude -p (Haiku, low effort)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "claude -p (Haiku, low effort)": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "AI call OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store raw AI result": {
+      "main": [
+        [
+          {
+            "node": "Apply to skills tables",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply to skills tables": {
+      "main": [
+        [
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI call OK?": {
+      "main": [
+        [
+          {
+            "node": "Store raw AI result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (stays in backlog)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: run now (website)": {
+      "main": [
+        [
+          {
+            "node": "Read resume PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Read resume PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}

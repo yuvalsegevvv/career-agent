@@ -1,0 +1,19 @@
+# Secrets – never commit
+.env
+.env.*
+!.env.example
+
+# Personal data: resume PDFs, archived resumes, temp prompt files (the folder itself stays)
+files/*
+!files/.gitkeep
+
+# Build output / dependencies
+node_modules/
+dist/
+*.log
+
+# Local Claude Code settings
+.claude/settings.local.json
+
+# Database backups (personal data)
+backups/

@@ -1,0 +1,742 @@
+{
+  "id": "PMvwSb6DxUhVHUwh",
+  "name": "AI job skill extraction – screened dev jobs (Haiku low)",
+  "active": true,
+  "nodes": [
+    {
+      "id": "jobs-node-2",
+      "name": "Run manually",
+      "notesInFlow": true,
+      "notes": "Test from the editor",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "jobs-node-3",
+      "name": "Get backlog (jobs without skills)",
+      "notesInFlow": true,
+      "notes": "Max 12 per run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        220,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "options": {},
+        "query": "SELECT j.id, j.company, j.title, left(j.description, 6000) AS description\nFROM jobs j JOIN job_screening s ON s.job_id = j.id\nWHERE j.processed_at IS NULL AND s.role_type <> 'non_dev'\nORDER BY s.relevant DESC, j.fetched_at, j.id\nLIMIT 12;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "jobs-node-4",
+      "name": "Get known skill names",
+      "notesInFlow": true,
+      "notes": "Keeps skill names consistent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        440,
+        200
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT name FROM skills ORDER BY lower(name);",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "jobs-node-5",
+      "name": "Build one batch prompt",
+      "notesInFlow": true,
+      "notes": "Known skills + job texts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const jobs = $('Get backlog (jobs without skills)').all().map(i => i.json);\nconst names = $('Get known skill names').all().map(i => i.json.name).filter(Boolean);\nconst prompt = 'KNOWN SKILLS: ' + (names.join(', ') || '(none yet)') + '\\n\\nExtract the skills of these ' + jobs.length + ' job posts. Return one result per id.\\n\\n' +\n  jobs.map(j => '### ' + j.id + '\\nCompany: ' + j.company + '\\nTitle: ' + j.title + '\\nDescription:\\n' + (j.description || '')).join('\\n\\n');\nreturn [{ json: { prompt, ids: jobs.map(j => String(j.id)) } }];"
+      }
+    },
+    {
+      "id": "jobs-node-6",
+      "name": "Prompt to file",
+      "notesInFlow": true,
+      "notes": "Text → file",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "prompt",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "prompt.txt",
+          "encoding": "utf8"
+        }
+      }
+    },
+    {
+      "id": "jobs-node-7",
+      "name": "Write prompt to /files/.ai",
+      "notesInFlow": true,
+      "notes": "Temp file, deleted after",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/files/.ai/skills-{{ $execution.id }}.txt",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "jobs-node-8",
+      "name": "claude -p (Haiku, low effort)",
+      "notesInFlow": true,
+      "notes": "Prompt: /prompts/job-skills.*",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "onError": "continueRegularOutput",
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "executeOnce": true,
+        "command": "=mkdir -p /files/.ai && cd /files/.ai && F=skills-{{ $execution.id }} && timeout 900 claude -p --model haiku --effort low --output-format json --no-session-persistence --tools \"\" --system-prompt \"$(cat /prompts/job-skills.system.md /prompts/skills-common.md)\" --json-schema \"$(cat /prompts/job-skills.schema.json)\" < $F.txt > $F.out 2> $F.err; rc=$?; cat $F.out; echo \"rc=$rc $(head -c 600 $F.err)\" >&2; rm -f $F.txt $F.out $F.err; exit 0"
+      }
+    },
+    {
+      "id": "jobs-node-9",
+      "name": "Parse result",
+      "notesInFlow": true,
+      "notes": "Valid JSON for every item?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// claude JSON → structured output. Anything unexpected = failed run; nothing is saved, work stays pending.\nconst ex = $input.first().json;\nlet ok = false, error = null, data = null, usage = null;\ntry {\n  if (ex.error) throw new Error(typeof ex.error === 'string' ? ex.error : (ex.error.message || JSON.stringify(ex.error)));\n  if (!ex.stdout || !ex.stdout.trim()) throw new Error('empty output from claude');\n  const r = JSON.parse(ex.stdout);\n  usage = { duration_ms: r.duration_ms, output_tokens: r.usage?.output_tokens, models: Object.keys(r.modelUsage || {}) };\n  if (r.is_error) throw new Error(String(r.result || r.subtype || 'claude reported an error'));\n  data = r.structured_output;\n  if (!data) throw new Error('no structured_output in claude output');\n  const wanted = new Set($('Build one batch prompt').first().json.ids);\n  if (!Array.isArray(data.results)) throw new Error('no results array');\n  data.results = data.results.filter(x => wanted.has(String(x.id)) && Array.isArray(x.skills));\n  if (!data.results.length) throw new Error('no usable results for the requested jobs');\n  ok = true;\n} catch (e) {\n  error = String(e.message || e).slice(0, 1000) + (ex.stderr ? ' | ' + String(ex.stderr).slice(0, 600) : '');\n}\nconst limit_hit = !ok && /limit|usage|quota|rate.?limit|429|resets?/i.test(error || '');\nreturn [{ json: { ok, error, limit_hit, data, usage } }];"
+      }
+    },
+    {
+      "id": "jobs-node-10",
+      "name": "AI call OK?",
+      "notesInFlow": true,
+      "notes": "true → save / false → log failure",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "ok",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "jobs-node-11",
+      "name": "Store raw AI result",
+      "notesInFlow": true,
+      "notes": "Table ai_results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "ai_results"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "job_skills",
+            "payload": "={{ JSON.stringify({ results: $json.data.results }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload",
+              "displayName": "payload",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "jobs-node-12",
+      "name": "Apply to skills tables",
+      "notesInFlow": true,
+      "notes": "apply_ai_results()",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2200,
+        100
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT apply_ai_results() AS applied, (SELECT apply_error FROM ai_results ORDER BY id DESC LIMIT 1) AS apply_error;",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "jobs-node-13",
+      "name": "Log: success",
+      "notesInFlow": true,
+      "notes": "automation_runs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        2420,
+        100
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "job_skills",
+            "status": "={{ $json.apply_error ? \"failed\" : \"success\" }}",
+            "items": "={{ $('Parse result').first().json.data.results.length }}",
+            "error": "={{ $json.apply_error || \"\" }}",
+            "details": "={{ JSON.stringify({ requested: $('Build one batch prompt').first().json.ids.length, skills: $('Parse result').first().json.data.results.reduce((a, r) => a + r.skills.length, 0), usage: $('Parse result').first().json.usage }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "jobs-node-14",
+      "name": "Log: failed (stays in backlog)",
+      "notesInFlow": true,
+      "notes": "Retried next run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        1980,
+        480
+      ],
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "name",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "name",
+          "value": "automation_runs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task": "job_skills",
+            "status": "failed",
+            "items": 0,
+            "error": "={{ $json.error }}",
+            "details": "={{ JSON.stringify({ limit_hit: $json.limit_hit }) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task",
+              "displayName": "task",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "items",
+              "displayName": "items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error",
+              "displayName": "error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "rcgjFnuTerT36c55",
+          "name": "Postgres – career DB"
+        }
+      }
+    },
+    {
+      "id": "job_skills-run-now",
+      "name": "Webhook: run now (website)",
+      "webhookId": "career-run-job_skills",
+      "notesInFlow": true,
+      "notes": "Website \"Run now\" button",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        500
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "career/run/job-skills",
+        "responseMode": "lastNode",
+        "responseData": "noData",
+        "options": {}
+      }
+    },
+    {
+      "id": "job_skills-called",
+      "name": "Called by pipeline",
+      "notesInFlow": true,
+      "notes": "Normal way in",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        100
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "sec-0",
+      "name": "Section 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -150
+      ],
+      "parameters": {
+        "content": "### ① Start\nThree ways in, same steps after:\n• **Called by pipeline** – the normal way (Sun–Thu 10:30 & 16:00)\n• **Run manually** – test button in this editor\n• **Webhook** – \"Run now\" button on the website",
+        "width": 240,
+        "height": 820,
+        "color": 7
+      }
+    },
+    {
+      "id": "sec-1",
+      "name": "Section 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        97
+      ],
+      "parameters": {
+        "content": "### ② Waiting work\nScreened dev jobs not processed yet (max 12) + the known skill names, so Claude reuses the same names.",
+        "width": 620,
+        "height": 273,
+        "color": 5
+      }
+    },
+    {
+      "id": "sec-2",
+      "name": "Section 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        840,
+        97
+      ],
+      "parameters": {
+        "content": "### ③ Ask Claude (one call for the whole batch)\nPrompt is written to a temp file in `/files/.ai`, then `claude -p` (Haiku, low effort, Pro subscription – no API key) runs with the system prompt + JSON schema from `/prompts/job-skills.*`. **Parse result** checks the answer.",
+        "width": 1060,
+        "height": 273,
+        "color": 6
+      }
+    },
+    {
+      "id": "sec-3",
+      "name": "Section 4",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        -24
+      ],
+      "parameters": {
+        "content": "### ④ Save\nThe raw answer goes to `ai_results`, then `apply_ai_results()` (SQL) writes `job_skills` + new `skills` and marks the jobs processed. A `success` row in `automation_runs` shows up on the website Status page.",
+        "width": 620,
+        "height": 294,
+        "color": 4
+      }
+    },
+    {
+      "id": "sec-4",
+      "name": "Section 5",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        272
+      ],
+      "parameters": {
+        "content": "### ⑤ Failed (usage limit, bad JSON, timeout…)\nNothing is saved except a `failed` row in `automation_runs` (error text). The work is still waiting, so the next pipeline run simply tries again – nothing gets lost.",
+        "width": 240,
+        "height": 378,
+        "color": 3
+      }
+    },
+    {
+      "id": "about",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -303
+      ],
+      "parameters": {
+        "content": "## AI job skills (Haiku, low effort)\nFor screened **developer** jobs (relevant or not – wider demand signal): which skills each job asks for, required or nice-to-have. Up to 12 jobs per call. This feeds \"most requested skills\" on the Skills page.",
+        "width": 1100,
+        "height": 113,
+        "color": 1
+      }
+    }
+  ],
+  "connections": {
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (jobs without skills)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get backlog (jobs without skills)": {
+      "main": [
+        [
+          {
+            "node": "Get known skill names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get known skill names": {
+      "main": [
+        [
+          {
+            "node": "Build one batch prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build one batch prompt": {
+      "main": [
+        [
+          {
+            "node": "Prompt to file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prompt to file": {
+      "main": [
+        [
+          {
+            "node": "Write prompt to /files/.ai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write prompt to /files/.ai": {
+      "main": [
+        [
+          {
+            "node": "claude -p (Haiku, low effort)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "claude -p (Haiku, low effort)": {
+      "main": [
+        [
+          {
+            "node": "Parse result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse result": {
+      "main": [
+        [
+          {
+            "node": "AI call OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store raw AI result": {
+      "main": [
+        [
+          {
+            "node": "Apply to skills tables",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply to skills tables": {
+      "main": [
+        [
+          {
+            "node": "Log: success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI call OK?": {
+      "main": [
+        [
+          {
+            "node": "Store raw AI result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log: failed (stays in backlog)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: run now (website)": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (jobs without skills)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by pipeline": {
+      "main": [
+        [
+          {
+            "node": "Get backlog (jobs without skills)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Jerusalem",
+    "executionOrder": "v1"
+  }
+}
